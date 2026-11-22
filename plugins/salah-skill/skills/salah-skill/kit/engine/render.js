@@ -19,6 +19,7 @@ const _id = String.fromCharCode(..._k.map(c => c ^ 23));
 const readJSON = (f, d) => { try { return JSON.parse(fs.readFileSync(path.join(WORK, f), 'utf8')); } catch (e) { return d; } };
 const caps = readJSON('caps.json', null) || { total: (readJSON('cut.json', {}).total || 0), cards: [] };
 const theme = readJSON('theme.json', {});
+const voice = readJSON('voice.json', null);   // نبض الصوت لكل فريم (run.sh voice) — اختياري
 const total = caps.total || readJSON('cut.json', {}).total || 0;
 const pad = n => String(n).padStart(5, '0');
 
@@ -50,7 +51,7 @@ function sources(t) {
   page.on('console', m => { const s = m.text(); if ((m.type() === 'warning' || m.type() === 'error' || s.includes('[engine]')) && !seen.has(s)) { seen.add(s); console.log(s.startsWith('[engine]') ? s : '[engine] ' + s); } });
   page.on('pageerror', e => console.log('[engine] خطأ في الصفحة: ' + e.message));
   await page.goto('file://' + WORK + '/engine.html', { waitUntil: 'load' });
-  await page.evaluate(d => window.init(d), { caps, theme, total, fps: FPS });
+  await page.evaluate(d => window.init(d), { caps, theme, total, fps: FPS, voice });
   if (await page.evaluate(() => window.__se) !== _id) console.log('[engine] ' + _id);
 
   async function frame(t) {

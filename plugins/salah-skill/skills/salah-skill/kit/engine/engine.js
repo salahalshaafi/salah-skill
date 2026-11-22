@@ -13,6 +13,7 @@
      X (الكانفس) · VF (فريم الفيديو) · PRS / PRS_OK (الشخص المقصوص) · rr(x,y,w,h,r)
      SCENES · R_FULL · THEME_RAW · ACC · INK · BG · CLAY · MUT · ON_ACC
      MV.ready · MV.scene · MV.wordTime · MV.lineSpan · MV.cards · MV.total · MV.t
+     MV.level · MV.voice · MV.glyphs · MV.image · MV.preload  (2.2)
 */
 (function () {
   'use strict';
@@ -368,6 +369,192 @@
     return true;
   };
 
+  /* ── الصور (لقطات الأدوات وغيرها) ────────────────────────────
+     MV.preload(['shot.png', …]) في MV.ready: المحرّك يستنّى الصور قبل أول فريم.
+     MV.image(src) يرجّع الصورة (أو null لو مازالت تتحمّل / ما لقاهاش). المسار من مجلد الشغل. */
+  const IMGS = {};
+  MV.image = function (src) {
+    if (!src) return null;
+    let e = IMGS[src];
+    if (!e) {
+      const im = new Image();
+      e = IMGS[src] = { im, ok: false };
+      e.p = new Promise(res => { im.onload = () => { e.ok = true; res(true); }; im.onerror = () => { warn(`الصورة ${src} ما تحمّلتش`); res(false); }; });
+      im.src = src;
+    }
+    return e.ok ? e.im : null;
+  };
+  MV.preload = function (list) { (Array.isArray(list) ? list : [list]).forEach(s => MV.image(s)); };
+  const imagesReady = () => Promise.all(Object.values(IMGS).map(e => e.p));
+
+  /* ── نبض الصوت ───────────────────────────────────────────────
+     voice.json (من run.sh voice) = علو صوت المتكلم لكل فريم 0..1، وصفر في السكتات.
+     MV.level(t) → 0..1 في اللحظة t. بلا voice.json = صفر دايمًا (الرسم يقعد واقف، ما نخترعوش حركة). */
+  let VOICE = null;
+  MV.level = function (t) {
+    if (!VOICE) { warn('ما فيش voice.json — شغّل bash run.sh voice'); return 0; }
+    const f = t * VOICE.fps, i = Math.floor(f), v = VOICE.v;
+    if (f < 0 || i >= v.length) return 0;
+    const a = v[i], b = i + 1 < v.length ? v[i + 1] : a;
+    return a + (b - a) * (f - i);
+  };
+
+  /* ── صوتك يرسم ───────────────────────────────────────────────
+     شكل يتحرك مع صوت المتكلم الحقيقي. ثلاث أشكال:
+       'halo'  (الافتراضي) هالة أشعة حوالين الراس، ورا الشخص. عقرب يدور ويكتب الصوت في الهالة،
+               والأشعة تبهت كل ما يبعد عليها العقرب — فالكلام يبان «يلف» حوالين الراس. ارسمها في طبقة 'video'.
+       'strip' شريط أعمدة: الصوت الجديد يدخل من اليمين ويمشي لليسار (زي الكتابة العربية) ويبهت.
+       'line'  خط موجة ناعم بنفس الاتجاه، مع صداه.
+     MV.voice(t, { shape, start, end, x, y, r, w, h, n, span, gain, color, color2, person:true }) */
+  MV.voice = function (t, o = {}) {
+    const start = o.start != null ? o.start : 0, end = o.end != null ? o.end : 1e9;
+    if (t < start || t > end + .35) return;
+    const kin = outBack(prog(t, start, start + .45)), kout = 1 - outCubic(prog(t, end, end + .35)), A = clamp01(prog(t, start, start + .25)) * kout;
+    if (A <= .002) return;
+    const shape = o.shape || 'halo', span = o.span || 1.6, gain = o.gain || 1;
+    const col = o.color || ACC, col2 = o.color2 || THEME_RAW.cream || '#FFFFFF';
+    const lv = ago => clamp01(MV.level(t - ago) * gain);
+    X.save(); X.globalAlpha *= A; X.lineCap = 'round';
+
+    if (shape === 'halo') {
+      const top = MV.headTop(), hs = top != null ? MV.headSpan(top + 40, top + 260) : null;
+      const cx = o.x != null ? o.x : (hs ? hs.cx : 540);
+      const r = o.r || (hs ? Math.max(150, hs.w * .62) : 190);
+      const cy = o.y != null ? o.y : (top != null ? top + r * .78 : 620);
+      const n = o.n || 64, len = o.h || 150, turn = span;          // العقرب يكمّل دورة كل span ثانية
+      const hand = ((t - start) / turn) % 1;
+      X.translate(cx, cy); X.scale(.85 + .15 * kin, .85 + .15 * kin);
+      X.shadowColor = rgba(col, .8); X.shadowBlur = 18;
+      for (let k = 0; k < n; k++) {
+        const u = k / n, age = ((hand - u) % 1 + 1) % 1;            // كم من دورة فاتت على الشعاع هذا
+        const v = lv(age * turn), fadeA = Math.pow(1 - age, 1.6);
+        const a = u * Math.PI * 2 - Math.PI / 2, c = Math.cos(a), s = Math.sin(a);
+        const L = 8 + len * v, r0 = r + 6;
+        X.globalAlpha = A * (.18 + .82 * fadeA);
+        X.strokeStyle = age < .04 ? col2 : col;
+        X.lineWidth = Math.max(4, Math.PI * 2 * r / n * .5);
+        X.beginPath(); X.moveTo(c * r0, s * r0); X.lineTo(c * (r0 + L), s * (r0 + L)); X.stroke();
+      }
+      X.shadowBlur = 0; X.globalAlpha = A * (.25 + .5 * lv(0));
+      X.strokeStyle = col2; X.lineWidth = 3; X.beginPath(); X.arc(0, 0, r - 4, 0, Math.PI * 2); X.stroke();
+      X.restore();
+      if (o.person !== false) MV.person();
+      return;
+    }
+
+    const w = o.w || 860, h = o.h || 260, cx = o.x != null ? o.x : 540, cy = o.y != null ? o.y : 420;
+    X.translate(cx, cy); X.scale(.9 + .1 * kin, .9 + .1 * kin);
+    if (shape === 'strip') {
+      const n = o.n || 40, step = w / n, bw = step * .56;
+      for (let k = 0; k < n; k++) {                                  // k=0 أقصى اليمين = توا
+        const age = k / (n - 1), v = lv(age * span), hh = 5 + h / 2 * v;
+        const x = w / 2 - step / 2 - k * step;
+        X.globalAlpha = A * (1 - .75 * age);
+        X.strokeStyle = k < 2 ? col2 : col; X.lineWidth = bw;
+        X.beginPath(); X.moveTo(x, -hh); X.lineTo(x, hh); X.stroke();
+      }
+    } else {
+      const N = 90, path = (amp, ph) => {
+        X.beginPath();
+        for (let i = 0; i <= N; i++) {
+          const u = i / N, age = u * span, x = w / 2 - u * w, env = Math.sin(Math.PI * Math.min(1, u * 1.15 + .02));
+          const y = Math.sin(u * 22 - t * 6 + ph) * (h / 2) * amp * (.03 + lv(age)) * env;
+          i ? X.lineTo(x, y) : X.moveTo(x, y);
+        }
+        X.stroke();
+      };
+      X.lineJoin = 'round';
+      X.globalAlpha = A * .35; X.strokeStyle = col2; X.lineWidth = 3; path(.55, 1.7); path(.35, 3.9);
+      X.globalAlpha = A; X.shadowColor = rgba(col, .7); X.shadowBlur = 16; X.strokeStyle = col; X.lineWidth = 8; path(1, 0);
+    }
+    X.restore();
+  };
+
+  /* ── حروف ترسم الصورة ────────────────────────────────────────
+     الصورة (لقطة أداة، أو فريم الفيديو نفسه) تنبني من حروف عربية وأرقام تتبدّل، داخل كرت غامق:
+     المكان الفاتح حرف مليان، والغامق حرف خفيف، فالصورة تبان من بعيد. الحروف تتجمّع من النص للأطراف،
+     وبعدها موجة من اليمين لليسار تكشف الصورة الحقيقية، والحرف اللي ينقلب ياخذ لون التمييز.
+     MV.glyphs(t, 'shot.png' | 'video', { start, done, reveal, rdur, end, x, y, w, h, cell, chars, radius, invert })
+       invert:true للقطات الفاتحة (صفحة بيضاء): الغامق يصير حرف مليان، فالكتابة والأزرار تبان.
+       done = وقت اكتمال الحروف (الافتراضي start+1.1) · reveal = بداية الانكشاف (false = تقعد حروف) · rdur = مدة الموجة.
+     الصورة لازم تكون في MV.preload. صوت مقترح في sfx.json: whoosh عند reveal. */
+  const GL = {};
+  function glyphSet(chars, fam, cell) {
+    const key = chars + '|' + fam + '|' + cell;
+    if (GL[key]) return GL[key];
+    const gs = Math.ceil(cell * 1.6), c = document.createElement('canvas'); c.width = c.height = gs;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.font = `900 ${Math.round(gs * .72)}px ${fam}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#fff';
+    const list = Array.from(new Set(Array.from(chars))).filter(ch => ch.trim()).map(ch => {
+      g.clearRect(0, 0, gs, gs); g.fillText(ch, gs / 2, gs / 2);
+      const d = g.getImageData(0, 0, gs, gs).data; let ink = 0; for (let i = 3; i < d.length; i += 4) ink += d[i];
+      return { ch, ink };
+    }).sort((a, b) => a.ink - b.ink);
+    const mx = list[list.length - 1].ink || 1; list.forEach(e => { e.ink /= mx; });
+    return (GL[key] = list);
+  }
+  const hash = (a, b) => { const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return s - Math.floor(s); };
+  MV.glyphs = function (t, src, o = {}) {
+    const start = o.start != null ? o.start : 0, end = o.end != null ? o.end : 1e9;
+    if (t < start || t > end + .35) return;
+    const live = src === 'video', im = live ? (VF.naturalWidth ? VF : null) : MV.image(src);
+    if (!im) { if (!live) warn(`glyphs: ${src} مش جاهزة — حطها في MV.preload`); return; }
+    const done = o.done != null ? o.done : start + 1.1, reveal = o.reveal === false ? null : (o.reveal != null ? o.reveal : done + .6);
+    const rdur = o.rdur || .9, cell = o.cell || 24, fam = o.family || THEME_RAW.font || 'Tajawal';
+    const iw = live ? W : im.naturalWidth, ih = live ? H : im.naturalHeight;
+    const w = o.w || 840, h = o.h || Math.min(1100, w * ih / iw), x0 = (o.x != null ? o.x : 540) - w / 2, y0 = (o.y != null ? o.y : 560) - h / 2;
+    const cols = Math.max(6, Math.round(w / cell)), rows = Math.max(4, Math.round(h / (cell * 1.25))), cw = w / cols, ch = h / rows;
+    const set = glyphSet(o.chars || 'ابتثجحخدذرزسشصضطظعغفقكلمنهوي٠١٢٣٤٥٦٧٨٩', fam, cell);
+    const kout = 1 - outCubic(prog(t, end, end + .35)), rad = o.radius != null ? o.radius : 22;
+
+    /* عيّنة: بكسل لكل خانة (الصورة الثابتة مرة وحدة، والفيديو كل فريم) */
+    const sk = (live ? 'video@' + t : src) + '|' + cols + 'x' + rows;
+    let S = GL.sample;
+    if (!S || S.key !== sk) {
+      const c = (S && S.cv) || document.createElement('canvas'); c.width = cols; c.height = rows;
+      const g = c.getContext('2d', { willReadFrequently: true }); g.imageSmoothingQuality = 'high';
+      g.clearRect(0, 0, cols, rows); g.drawImage(im, 0, 0, cols, rows);
+      const d = g.getImageData(0, 0, cols, rows).data, lum = new Float32Array(cols * rows);
+      let lo = 1, hi = 0;
+      for (let i = 0; i < lum.length; i++) { const v = (.299 * d[i * 4] + .587 * d[i * 4 + 1] + .114 * d[i * 4 + 2]) / 255; lum[i] = v; lo = Math.min(lo, v); hi = Math.max(hi, v); }
+      const rg = Math.max(.08, hi - lo); for (let i = 0; i < lum.length; i++) lum[i] = (lum[i] - lo) / rg;
+      S = GL.sample = { key: sk, cv: c, lum };
+    }
+
+    X.save(); X.globalAlpha *= kout;
+    const kin = outCubic(prog(t, start, start + .35));
+    X.translate(540, y0 + h / 2); X.scale(.94 + .06 * kin, .94 + .06 * kin); X.translate(-540, -(y0 + h / 2));
+    X.globalAlpha *= kin;
+    X.shadowColor = 'rgba(0,0,0,.35)'; X.shadowBlur = 30; X.shadowOffsetY = 12;
+    X.fillStyle = rgba(THEME_RAW.tealDeep || INK, .94); rr(x0 - 14, y0 - 14, w + 28, h + 28, rad); X.fill();
+    X.shadowColor = 'transparent';
+
+    const midX = (cols - 1) / 2, midY = (rows - 1) / 2, far = Math.hypot(midX, midY) || 1;
+    const fg = THEME_RAW.cream || '#FFFFFF', open = [];
+    X.font = `900 ${Math.round(ch * .8)}px ${fam}`; X.textAlign = 'center'; X.textBaseline = 'middle'; X.direction = 'rtl';
+    const base = X.globalAlpha, G = set.length;
+    for (let r = 0; r < rows; r++) for (let q = 0; q < cols; q++) {
+      const i = r * cols + q, v = o.invert ? 1 - S.lum[i] : S.lum[i];
+      const born = start + (done - start) * (.8 * Math.hypot(q - midX, r - midY) / far + .2 * hash(q, r));
+      if (t < born) continue;
+      const flip = reveal == null ? 1e9 : reveal + rdur * (.85 * (cols - 1 - q) / cols + .15 * hash(r, q));
+      if (t >= flip + .12) { open.push(q, r); continue; }
+      const fresh = t < born + .22, edge = t >= flip - .18;
+      /* الحرف حسب الإضاءة، ويتبدّل مع جيرانه في نفس الدرجة */
+      const band = Math.min(G - 1, Math.floor(v * G)), wob = Math.floor(hash(q + Math.floor(t * (3 + 5 * hash(q, r))), r) * 3) - 1;
+      const g = fresh || edge ? set[Math.floor(hash(q * 3 + Math.floor(t * 20), r) * G)] : set[Math.max(0, Math.min(G - 1, band + wob))];
+      X.globalAlpha = base * clamp01((t - born) / .2) * (t >= flip ? 1 - (t - flip) / .12 : 1) * (fresh || edge ? 1 : .08 + .92 * Math.pow(v, 1.4));
+      X.fillStyle = fresh || edge ? ACC : fg;
+      X.fillText(g.ch, x0 + (q + .5) * cw, y0 + (r + .55) * ch);
+    }
+    if (open.length) {                                    // الخانات اللي انكشفت: الصورة الحقيقية
+      X.globalAlpha = base; X.save(); X.beginPath();
+      for (let k = 0; k < open.length; k += 2) X.rect(x0 + open[k] * cw - .5, y0 + open[k + 1] * ch - .5, cw + 1, ch + 1);
+      X.clip(); X.save(); rr(x0, y0, w, h, Math.max(0, rad - 10)); X.clip(); X.drawImage(im, x0, y0, w, h); X.restore(); X.restore();
+    }
+    X.restore();
+  };
+
   /* ── التهيئة ─────────────────────────────────────────────── */
   window.init = async function (data) {
     data = data || {};
@@ -384,6 +571,7 @@
     window.MUT = th.mut || '#6F8790';
     window.ON_ACC = th.onAcc || (luminance(ACC) > .45 ? INK : '#FFFFFF');
     MV.cards = caps.cards; MV.total = data.total || caps.total || 0; MV.fps = data.fps || 30; MV.theme = th;
+    VOICE = data.voice && Array.isArray(data.voice.v) ? data.voice : null;
     if (!window.SCENES) window.SCENES = [{ s: 0, e: 1e9, m: R_FULL }];
 
     const fam = th.font || 'Tajawal';
@@ -395,6 +583,7 @@
 
     started = true;
     for (const fn of readyFns.splice(0)) { try { fn(); } catch (e) { warn('ready: ' + e.message); } }
+    await imagesReady();
     return true;
   };
 
@@ -539,6 +728,7 @@
 
   window.drawFrame = async function (t, vfSrc, prsSrc) {
     MV.t = t;
+    await imagesReady();
     await load(VF, vfSrc);
     window.PRS_OK = prsSrc ? await load(PRS, prsSrc) : false;
     X.setTransform(1, 0, 0, 1, 0, 0); X.globalAlpha = 1; X.globalCompositeOperation = 'source-over';

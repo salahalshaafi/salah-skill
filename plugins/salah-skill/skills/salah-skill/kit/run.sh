@@ -8,8 +8,10 @@
 #   bash run.sh align              ← بعد build_caps.py: الكلمات بعد السكتات على حافة الصوت بالضبط
 #   bash run.sh masks "1-100,2290-2500"   ← قصّ الشخص للحظات العمق، بحواف ناعمة بلا هالة (أرقام فريمات)
 #   bash run.sh preview 1.0 14.2 …        ← معاينة + sheet.jpg
+#   bash run.sh voice              ← نبض الصوت لكل فريم (لـMV.voice «صوتك يرسم»)
 #   bash run.sh render             ← رسم كل الفريمات (نصفين بالتوازي)
 #   bash run.sh encode             ← صوت نظيف + مؤثرات + الغلاف أول فريم + ‎-14 LUFS + srt
+#   bash run.sh check [ملف]        ← الفحص النهائي قبل التسليم: ❌ = لا تسلّم
 set -e
 KIT="$(cd "$(dirname "$0")" && pwd)"
 export GB_HOME="${GB_HOME:-$HOME}"; WORK="${WORK:-$GB_HOME/gb-video/work}"
@@ -62,6 +64,8 @@ transcribe)
   cat t10.log; echo ====; cat t15.log; echo "مقاطع الكلام (VAD): c10_vad.json — جمل غامضة: python3 $KIT/tools/win.py audio16k.wav 39.7-42.2 …";;
 align)   # بعد build_caps.py: بداية كل كلمة بعد سكتة على حافة الصوت بالضبط
   cd $WORK; python3 $ENG/align.py .;;
+voice)   # علو صوت المتكلم لكل فريم → voice.json (المحرّك يقراه تلقائيًا)
+  cd $WORK; python3 $ENG/voice.py .;;
 masks)
   cd $WORK; python3 $KIT/tools/u2mask.py vfr bt/person cut "$2" > mask.log 2>&1; ls bt/person | wc -l;;
 preview)
@@ -80,5 +84,7 @@ encode)
   ffmpeg -v error -nostats -framerate 30 -i out/%05d.jpg -loop 1 -i cover.png -i cutz.mp4 -i sfx.wav -filter_complex "[1:v]format=rgba,trim=end_frame=3[cv];[0:v][cv]overlay=0:0:eof_action=pass,scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p[vo];[2:a]aresample=48000,apad=pad_dur=2[a0];[3:a]aresample=48000[s];[a0][s]amix=inputs=2:duration=first:normalize=0[am];[am]atrim=0:$D,asetpts=PTS-STARTPTS,afade=t=out:st=$F:d=0.45[ao]" -map "[vo]" -map "[ao]" -frames:v $N -c:v libx264 -preset veryfast -crf 21 -maxrate 6M -bufsize 12M -profile:v high -pix_fmt yuv420p -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -r 30 -c:a aac -b:a 192k -ar 48000 -movflags +faststart -y ad-final.mp4
   bash $ENG/master.sh ad-final.mp4 ad-master.mp4
   python3 $ENG/srt.py . ad-master;;
-*) sed -n 2,10p "$0";;
+check)   # الفحص النهائي: يطلع بالرمز 3 لو فيه ❌
+  cd $WORK; python3 $ENG/check.py . ${2:+"$(realpath "$2")"};;
+*) sed -n 2,12p "$0";;
 esac
