@@ -12,6 +12,8 @@
 #   bash run.sh render             ← رسم كل الفريمات (نصفين بالتوازي)
 #   bash run.sh encode             ← صوت نظيف + مؤثرات + الغلاف أول فريم + ‎-14 LUFS + srt
 #   bash run.sh check [ملف]        ← الفحص النهائي قبل التسليم: ❌ = لا تسلّم
+#   bash run.sh style <ملف|رابط> <اسم>   ← قياس ستايل ريل مرجعي: القص والألوان والصوت + لوحات + مسودة
+#   bash run.sh style-try <اسم> <ثانية>  ← قبل/بعد: الأصل جنب فريم من فيديو صلاح بألوان الستايل
 set -e
 KIT="$(cd "$(dirname "$0")" && pwd)"
 export GB_HOME="${GB_HOME:-$HOME}"; WORK="${WORK:-$GB_HOME/gb-video/work}"
@@ -86,5 +88,11 @@ encode)
   python3 $ENG/srt.py . ad-master;;
 check)   # الفحص النهائي: يطلع بالرمز 3 لو فيه ❌
   cd $WORK; python3 $ENG/check.py . ${2:+"$(realpath "$2")"};;
-*) sed -n 2,12p "$0";;
+style)   # قياس ستايل ريل مرجعي → $GB_HOME/gb-video/styles/<اسم>/
+  [ -n "$2" ] || { echo "bash run.sh style <ملف|رابط> <اسم>"; exit 1; }
+  python3 -c "import yt_dlp" 2>/dev/null || case "$2" in http*) pip install -q --break-system-packages yt-dlp || true;; esac
+  python3 $ENG/style.py measure "$2" "$GB_HOME/gb-video/styles/${3:-ref}";;
+style-try)
+  cd $WORK; python3 $ENG/style.py try "$GB_HOME/gb-video/styles/$2" . "${3:-1.0}";;
+*) sed -n 2,16p "$0";;
 esac

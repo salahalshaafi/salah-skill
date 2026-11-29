@@ -14,6 +14,8 @@
      SCENES · R_FULL · THEME_RAW · ACC · INK · BG · CLAY · MUT · ON_ACC
      MV.ready · MV.scene · MV.wordTime · MV.lineSpan · MV.cards · MV.total · MV.t
      MV.level · MV.voice · MV.glyphs · MV.image · MV.preload  (2.2)
+     MV.mood · MV.curve · MV.go · MV.pop · MV.chain · MV.span · MV.bend  (2.3 التوقيت الحي)
+     MV.focus · MV.frontBlur · MV.soften  (2.3 عمق الميدان)
 */
 (function () {
   'use strict';
@@ -553,6 +555,181 @@
       X.clip(); X.save(); rr(x0, y0, w, h, Math.max(0, rad - 10)); X.clip(); X.drawImage(im, x0, y0, w, h); X.restore(); X.restore();
     }
     X.restore();
+  };
+
+  /* ── التوقيت الحي (2.3) ──────────────────────────────────────
+     الحركة تبان حيّة لما يكون فيها نيّة قبلها (رجعة صغيرة)، ووصول فيه زيادة خفيفة، وهدوء في الآخر.
+     كل فيديو ياخذ «مزاج» واحد، والمحرّك يطبّقه على كل حركة تستعمل الأدوات هذي:
+       'deep'   العقلية والتأمل ولحظات العمق: بلا رجعة وبلا زيادة، وأبطأ شوية
+       'clean'  الافتراضي: زيادة خفيفة جدًا، بلا رجعة
+       'lively' فيديوهات الأدوات: رجعة صغيرة قبل الحركة، وزيادة واضحة، وضغطة على الوصول
+       'punchy' الهوك والإعلانات: أقوى وأسرع
+     المزاج من MV.mood('lively') في MV.ready، أو "motion": {"mood": "lively"} في theme.json.
+       MV.go(t, at, dur)        → 0..1 (تحت الصفر في الرجعة، وفوق الواحد في الزيادة) — للمكان والحجم
+       MV.curve('arrive', k)    → منحنى بالاسم: arrive · leave · glide · soft · snap · wobble
+       MV.pop(t, at)            → {sx, sy}: يتمطّ وهو جاي، وينضغط لحظة الوصول، والحجم ثابت (sx×sy=1)
+       MV.chain(i, n)           → تأخير البند i من n (تتابع)، والمجموع عمره ما يعدّي الميزانية (0.6 ث)
+       MV.span(px)              → مدة حركة على قد مسافتها بالبكسل (الخروج أقصر من الدخول: {out:true})
+       MV.bend(a, b, k, 0.15)   → نقطة على قوس بين [x,y] و[x,y] بدل الخط المستقيم */
+  const MOODS = {
+    deep:   { back: 0,   over: 0,    slow: 1.3, squish: 0 },
+    clean:  { back: 0,   over: .035, slow: 1,   squish: .06 },
+    lively: { back: .06, over: .09,  slow: .92, squish: .14 },
+    punchy: { back: .09, over: .15,  slow: .8,  squish: .2 }
+  };
+  let moodPick = null;
+  const moodKey = o => (o && o.mood) || moodPick || (THEME_RAW.motion && THEME_RAW.motion.mood) || 'clean';
+  const moodOf = o => MOODS[moodKey(o)] || (warn(`المزاج «${moodKey(o)}» مش معروف — المتاح: ${Object.keys(MOODS).join('، ')}`), MOODS.clean);
+  MV.mood = function (name) {
+    if (name) { if (MOODS[name]) moodPick = name; else warn(`المزاج «${name}» مش معروف — المتاح: ${Object.keys(MOODS).join('، ')}`); }
+    return moodKey();
+  };
+  const CURVES = {
+    arrive: k => 1 - Math.pow(1 - k, 4),                               // يوصل بسرعة ويهدا
+    leave:  k => k * k * k,                                            // يبدا هادي ويطلع بسرعة
+    glide:  k => .5 - .5 * Math.cos(Math.PI * k),                      // حركة داخل الشاشة من مكان لمكان
+    soft:   k => Math.sin(k * Math.PI / 2),                            // للشفافية والإضاءة
+    snap:   k => (1 - Math.pow(2, -11 * k)) / (1 - Math.pow(2, -11)),  // وقفة حادّة (ستيكر، رقم)
+    wobble: k => 1 - Math.exp(-5.5 * k) * Math.cos(8.5 * k)            // يرجف رجفتين ويستقر
+  };
+  MV.curve = function (name, k) {
+    const f = CURVES[name] || (warn(`المنحنى «${name}» مش معروف — المتاح: ${Object.keys(CURVES).join('، ')}`), CURVES.arrive);
+    k = clamp01(k); return k >= 1 ? 1 : f(k);
+  };
+  MV.go = function (t, at, dur, o = {}) {
+    const m = moodOf(o), d = (dur || .4) * m.slow, u = (t - at) / d;
+    if (u <= 0) return 0;
+    if (u >= 1) return 1;
+    const lead = m.back ? .24 : 0;                       // أول 24% من المدة: الرجعة، والحركة تنطلق قبل ما تخلص الرجعة بشوية
+    const dip = lead ? m.back * Math.pow(Math.sin(Math.PI * Math.min(1, u / lead)), 2) : 0;
+    const v = lead ? clamp01((u - lead * .75) / (1 - lead * .75)) : u;
+    let k = 1 - Math.pow(1 - v, 4);
+    if (m.over) k += m.over * Math.pow(Math.sin(Math.PI * clamp01((v - .5) * 2)), 2);   // زيادة في النص الثاني وترجع للواحد بنعومة
+    return k - dip;
+  };
+  MV.pop = function (t, at, o = {}) {
+    const m = moodOf(o), amt = o.amount != null ? o.amount : m.squish;
+    if (!amt) return { sx: 1, sy: 1 };
+    const pre = .09, post = .4 * m.slow;
+    let f = 0;                                           // موجب = ينضغط (أعرض وأقصر) · سالب = يتمطّ
+    if (t > at - pre && t < at) f = -.45 * Math.pow(Math.sin(Math.PI / 2 * (t - at + pre) / pre), 2);
+    else if (t >= at && t < at + post) { const u = (t - at) / post; f = Math.exp(-4.5 * u) * Math.cos(Math.PI * 2.5 * u) * (1 - u); }
+    const a = 1 - amt * f, b = 1 / a;
+    return o.axis === 'x' ? { sx: a, sy: b } : { sx: b, sy: a };
+  };
+  MV.chain = function (i, n, o = {}) {
+    if (n <= 1) return 0;
+    const from = o.from || 'start';
+    const rank = from === 'end' ? n - 1 - i : from === 'middle' ? Math.abs(i - (n - 1) / 2) : i;
+    const top = from === 'middle' ? (n - 1) / 2 : n - 1;
+    const step = Math.min(o.step != null ? o.step : .08, (o.budget != null ? o.budget : .6) / top);
+    return rank * step;
+  };
+  MV.span = function (px, o = {}) {
+    const m = moodOf(o);
+    const d = Math.min(.9, .26 + .11 * Math.log2(1 + Math.abs(px || 0) / 120)) * m.slow;   // 0px≈0.26ث · عرض الشاشة≈0.61ث
+    return o.out ? d * .75 : d;
+  };
+  MV.bend = function (a, b, k, amt = .15) {
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const cx = (a[0] + b[0]) / 2 - dy * amt, cy = (a[1] + b[1]) / 2 + dx * amt;     // نقطة تحكّم على العمود من النص
+    const q = 1 - k;
+    return [q * q * a[0] + 2 * q * k * cx + k * k * b[0], q * q * a[1] + 2 * q * k * cy + k * k * b[1]];
+  };
+
+  /* ── عمق الميدان (2.3) ───────────────────────────────────────
+     زي عدسة الكاميرا: اللي عليه الفوكس حاد، والباقي يتغبّش على قد بعده عنه. ثلاث مستويات في الكادر:
+       'back' الخلفية (السيارة والشباك) · 'person' الشخص (من القصّ) · 'front' الرسم القدّامي (كرت، اسم أداة)
+     MV.focus(t, { start, end, keys: [[t1, 'person'], [t2, 'front'], [t3, 'all']], pull: .5, blur: 16, dim: .12 })
+       ارسمها في طبقة 'video'، وشغّل masks للمدى كله. 'person' = الخلفية تتغبّش وهو حاد،
+       'front' = الفوكس يمشي للرسم (الشخص يتغبّش شوية والخلفية أكثر)، 'all' = كل شي حاد.
+       التنقّل بين المفاتيح ناعم (pull ثانية) ومعاه «تنفّس» خفيف للعدسة. الخلفية تتنظّف من ظل الشخص قبل الغباش.
+     MV.frontBlur(t) → كم بكسل لازم يتغبّش الرسم القدّامي في اللحظة هذي (صفر لما الفوكس عليه)
+     MV.soften(px, () => { …ارسم… }) يرسم أي حاجة مغبّشة — للكرت اللي يطلع من الفوكس. */
+  const Z = { front: 0, person: .7, back: 1.7 };
+  const FOC = { cv: {}, t: -1, state: null };
+  function focusState(t, o) {
+    const keys = (o.keys && o.keys.length ? o.keys : [[o.start || 0, 'person']]).slice().sort((a, b) => a[0] - b[0]);
+    const pull = o.pull != null ? o.pull : .5;
+    const at = k => k === 'all' ? { f: null, ap: 0 } : { f: Z[k] != null ? Z[k] : (warn(`focus: الهدف «${k}» مش معروف (person · front · back · all)`), Z.person), ap: 1 };
+    let cur = at(keys[0][1]), moving = 0;
+    for (let i = 1; i < keys.length; i++) {
+      if (t < keys[i][0]) break;
+      const nx = at(keys[i][1]), k = MV.curve('glide', (t - keys[i][0]) / pull);
+      const f0 = cur.f != null ? cur.f : (nx.f != null ? nx.f : Z.person), f1 = nx.f != null ? nx.f : f0;
+      cur = { f: f0 + (f1 - f0) * k, ap: cur.ap + (nx.ap - cur.ap) * k };
+      if (k < 1) moving = Math.sin(Math.PI * k);
+    }
+    if (cur.f == null) cur.f = Z.person;
+    const s0 = o.start != null ? o.start : keys[0][0], s1 = o.end != null ? o.end : 1e9;
+    const env = MV.curve('soft', (t - s0) / .4) * (1 - MV.curve('soft', (t - s1) / .4));
+    return { f: cur.f, ap: cur.ap * env, moving, env };
+  }
+  const blurOf = (st, z, B) => st.ap * B * Math.abs(z - st.f);
+  function scratch(name, w, h) {
+    const c = FOC.cv[name] || (FOC.cv[name] = document.createElement('canvas'));
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    const g = c.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.filter = 'none'; g.clearRect(0, 0, w, h);
+    return [c, g];
+  }
+  /* الخلفية بلا الشخص: نشيلوه من الفريم (القناع موسّع شوية)، ونعبّوا مكانه بألوان اللي حواليه من غباش واسع،
+     فلما الخلفية تتغبّش ما يطلعش «شبح» الشخص حوالين القصّ */
+  function cleanPlate(px) {
+    const d = 4, w = W / d, h = H / d, [c, g] = scratch('plate', w, h);
+    g.drawImage(VF, 0, 0, w, h);
+    if (PRS_OK && PRS.naturalWidth) {
+      g.globalCompositeOperation = 'destination-out';
+      const r = 3;                                       // 3 بكسل في النسخة الصغيرة ≈ 12 في الكبيرة
+      for (const [ox, oy] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r], [r * .7, r * .7], [-r * .7, r * .7], [r * .7, -r * .7], [-r * .7, -r * .7]]) g.drawImage(PRS, ox, oy, w, h);
+      g.globalCompositeOperation = 'destination-over';
+      for (const rad of [5, 16, 48]) {                   // غباش يكبر خطوة خطوة، وكل بكسل ياخذ لون جيرانه الحقيقي (من غير ما يغمق)
+        const [c2, g2] = scratch('fill', w, h); g2.filter = `blur(${rad}px)`; g2.drawImage(c, 0, 0); g2.filter = 'none';
+        const im = g2.getImageData(0, 0, w, h), a = im.data;
+        for (let i = 3; i < a.length; i += 4) a[i] = a[i] > 3 ? 255 : 0;
+        g2.putImageData(im, 0, 0); g.drawImage(c2, 0, 0);
+      }
+      const [c3, g3] = scratch('avg', 1, 1); g3.drawImage(VF, 0, 0, 1, 1); g.drawImage(c3, 0, 0, w, h);
+      g.globalCompositeOperation = 'source-over';
+    }
+    const m = Math.ceil(px / d * 2) + 2, [cb, gb] = scratch('plateBlur', w, h);   // نكبّروا شوية باش الأطراف ما تغمقش من الغباش
+    gb.filter = `blur(${px / d}px)`; gb.drawImage(c, -m, -m, w + m * 2, h + m * 2);
+    return cb;
+  }
+  function blurredPerson(px) {
+    const d = px > 8 ? 4 : 2, w = W / d, h = H / d, [c, g] = scratch('person', w, h);
+    g.filter = `blur(${px / d}px)`; g.drawImage(PRS, 0, 0, w, h);
+    return c;
+  }
+  MV.focus = function (t, o = {}) {
+    const st = focusState(t, o);
+    FOC.t = t; FOC.state = st; FOC.B = o.blur || 16;
+    if (st.ap <= .01 || !VF.naturalWidth) return st;
+    const B = FOC.B, hasP = PRS_OK && PRS.naturalWidth;
+    if (!hasP) warn('focus: ما فيش شخص مقصوص في الفريم هذا — شغّل masks للمدى كله (الفريم كامل بيتغبّش كخلفية)');
+    const bBack = hasP ? blurOf(st, Z.back, B) : blurOf(st, Z.person, B), bPerson = blurOf(st, Z.person, B);
+    const front = clamp01(1 - st.f / Z.person);          // قد ايش الفوكس ماشي للقدّام
+    X.save();
+    const breath = 1 + st.ap * (.004 * Math.sin(t * Math.PI * 2 / 4.6) + .012 * st.moving);
+    X.translate(W / 2, H / 2); X.scale(breath, breath); X.translate(-W / 2, -H / 2);
+    X.imageSmoothingEnabled = true; X.imageSmoothingQuality = 'high';
+    if (bBack > .6) X.drawImage(cleanPlate(bBack), 0, 0, W, H); else X.drawImage(VF, 0, 0, W, H);
+    const dim = (o.dim != null ? o.dim : .12) * front * st.env;
+    if (dim > 0) { X.fillStyle = `rgba(4,6,10,${dim})`; X.fillRect(0, 0, W, H); }
+    X.restore();
+    if (hasP) {
+      if (bPerson > .6) { X.save(); X.imageSmoothingQuality = 'high'; X.drawImage(blurredPerson(bPerson), 0, 0, W, H); X.restore(); }
+      else MV.person();
+    }
+    return st;
+  };
+  MV.frontBlur = function (t) {
+    if (!FOC.state || Math.abs(FOC.t - t) > 1e-6) return 0;
+    return blurOf(FOC.state, Z.front, FOC.B) * .8;
+  };
+  MV.soften = function (px, fn) {
+    X.save();
+    if (px > .5) X.filter = `blur(${px.toFixed(1)}px)`;
+    try { fn(); } finally { X.restore(); }
   };
 
   /* ── التهيئة ─────────────────────────────────────────────── */
