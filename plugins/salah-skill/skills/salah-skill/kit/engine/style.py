@@ -1,7 +1,7 @@
 # مهارة صلاح — قياس ستايل ريل مرجعي (Salah Engine 2.3)
 # Copyright (c) 2026 Salah Alshaafi. جميع الحقوق محفوظة — All rights reserved (LICENSE).
 #
-#   python3 style.py measure <ملف|رابط> <مجلد>         ← يقيس القص والألوان والصوت ويطلّع اللوحات والمسودة
+#   python3 style.py measure <ملف|رابط> <مجلد>         ← إيقاع التقطيع + ألوانه + تزامنه مع الصوت، ولوحات وملاحظات
 #   python3 style.py try <مجلد الستايل> <مجلد الشغل> <ثانية>  ← قبل/بعد: الأصل يسار، تصوير صلاح بألوانه يمين
 #
 # الأرقام تجاوب «كم وكيف يقطع، وشن ألوانه». الخط والكروت والمعالجات تتشاف بالعين من اللوحات وتنكتب في المسودة.
@@ -36,7 +36,7 @@ def fetch(src, out):
     dst = os.path.join(out, 'ref.mp4')
     cmd = [sys.executable, '-m', 'yt_dlp', '-q', '--no-playlist', '-f', 'mp4/bestvideo*+bestaudio/best', '--merge-output-format', 'mp4', '-o', dst, src]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
         ok = r.returncode == 0 and os.path.exists(dst)
     except Exception as e:
         ok, r = False, type('r', (), {'stderr': str(e)})
@@ -79,7 +79,7 @@ def scan(path):
 
 
 def changes(grays, hists):
-    """درجة التغيّر بين كل فريم واللي قبله: نص من الألوان (Bhattacharyya) ونص من البكسل نفسه."""
+    """لكل فريم: قد ايش اختلف عن سابقه — خليط من توزيع الألوان (Bhattacharyya) وفرق البكسلات."""
     s = np.zeros(len(grays), np.float32); px = np.zeros(len(grays), np.float32)
     for i in range(1, len(grays)):
         dh = cv2.compareHist(hists[i - 1], hists[i], cv2.HISTCMP_BHATTACHARYYA)
@@ -211,7 +211,7 @@ def grab(path, f, w):
 
 
 def sheets(path, out, shots, fps, n):
-    """لوحة: فريم من نص كل لقطة. لو اللقطات قليلة، فريم كل ثانية ونص."""
+    """لوحة شبكية: صورة من منتصف كل لقطة. ولو اللقطات أقل من 8، صورة كل ثانية ونص."""
     picks = [(int((a + b) / 2), i + 1) for i, (a, b) in enumerate(shots)]
     if len(picks) < 8:
         picks = [(int(f), None) for f in np.arange(fps * .5, n, fps * 1.5)]
@@ -265,8 +265,8 @@ def measure(src, out):
     s, px = changes(grays, hists)
     hard, flashes, soft = find_cuts(s, lum, fps)
     bounds = sorted(set([0] + hard + flashes + [n]))
-    shots = [(a, b) for a, b in zip(bounds[:-1], bounds[1:]) if b - a > 0]
-    lens = np.array([(b - a) / fps for a, b in shots])
+    shots = [(bounds[k], bounds[k + 1]) for k in range(len(bounds) - 1) if bounds[k + 1] > bounds[k]]
+    lens = np.array([(e - b0) / fps for b0, e in shots])
     inside = [float(px[a + 1:b].mean()) for a, b in shots if b - a > 2]
     motion = float(np.median(inside)) if inside else 0
     ons = onsets(path, fps)
