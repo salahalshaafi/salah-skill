@@ -4,7 +4,10 @@
 # يقرا <work>/sfx.json ويكتب <work>/sfx.wav بطول الفيديو.
 # مصدر الأصوات: أصوات حقيقية مسجّلة (مكتبة Kenney، رخصة CC0 = ملك عام) لو تحمّلت بـ run.sh setup،
 # وإلا الأصوات المولّدة بالكود. "_bank": "gen" في sfx.json يرجّع المولّدة بس. الضربة (thud) دايمًا مولّدة.
-# كل مرة الصوت يتكرر ياخذ نسخة مختلفة من نفس النوع، باش ما يبانش مكرر.
+# كل مرة الصوت يتكرر ياخذ نسخة مختلفة من نفس النوع بترتيب مخلوط، وما يعاودش نفس النسخة ورا بعض،
+# وكل ضربة بطبقة تختلف شوية (±3٪)، باش ما يبانش مكرر. (2.4)
+# السحبات (whoosh_up / whoosh_down): الوقت في sfx.json = لحظة الحركة، وأعلى نقطة في الصوت تجي عليها بالضبط. (2.4)
+# الجرس (shimmer / ding): مرة وحدة بالفيديو بالكثير وبلحظة لها معنى — لو أكثر يطلع تنبيه. لمسة الختام (outro) ما تنحسبش.
 # sfx.json = {"اسم_الصوت": [ثواني…], …}
 #   whoosh_up  هوا طالع (دخول كرت/مشهد)      whoosh_down  هوا نازل (خروج)
 #   thud       ضربة غامقة (ستيكر/ختم)        tap          نقرة خفيفة
@@ -124,8 +127,43 @@ caps = json.load(open(os.path.join(work, 'caps.json')))
 total = caps.get('total') or json.load(open(os.path.join(work, 'cut.json')))['total']
 track = np.zeros(int((total + 1.5) * SR))
 bank, count = {}, 0
+PEAK_ON_MOTION = ('whoosh_up', 'whoosh_down')   # الذروة على لحظة الحركة
+BELLS = ('shimmer', 'ding')
+
+
+class Picker:
+    """يوزّع نسخ الصوت الواحد: كيس مخلوط يتفرّغ للآخر ثم يتعبّى من جديد،
+    وأول سحبة من الكيس الجديد ما تكونش نفس آخر سحبة من القديم."""
+    def __init__(self, n):
+        self.n, self.bag, self.prev = n, [], None
+
+    def next(self):
+        if self.n == 1: return 0
+        if not self.bag:
+            self.bag = list(rng.permutation(self.n))
+            if self.bag[-1] == self.prev: self.bag[0], self.bag[-1] = self.bag[-1], self.bag[0]
+        self.prev = self.bag.pop()
+        return self.prev
+
+
+def retune(x, ratio):
+    """تغيير طبقة بسيط بإعادة أخذ العينات (ratio > 1 = أحدّ وأقصر)."""
+    if abs(ratio - 1) < 1e-4: return x
+    pos = np.arange(0, len(x) - 1, ratio)
+    return np.interp(pos, np.arange(len(x)), x)
+
+
+def loudest(x):
+    """مكان أعلى نقطة بالثواني، على غلاف ناعم (5 ملي ثانية) مش على عيّنة وحدة."""
+    w = max(1, int(.005 * SR))
+    e = np.convolve(np.abs(x), np.ones(w) / w, mode='same')
+    return int(np.argmax(e))
+
+
+bells = 0
 for name, times in cfg.items():
-    if name == 'outro':
+    is_outro = name == 'outro'
+    if is_outro:
         if not times: continue
         name, times = 'ding', [times] if isinstance(times, (int, float)) else times
     if not isinstance(times, list): continue
@@ -133,15 +171,21 @@ for name, times in cfg.items():
         variants = real(name) if USE_REAL else []
         if not variants:
             g = make(name); variants = [g] if g is not None else []
-        bank[name] = variants
-    variants = bank[name]
+        bank[name] = (variants, Picker(len(variants)) if variants else None)
+    variants, pick = bank[name]
     if not variants:
         print(f'[sfx] صوت مش معروف: {name} — تجاهلته'); continue
-    for k, t in enumerate(times):
-        snd = variants[k % len(variants)]                          # نسخة مختلفة كل مرة
-        i = int(max(0, t) * SR)
-        if i >= len(track): continue
+    if name in BELLS and not is_outro: bells += len(times)
+    for t in sorted(times):
+        snd = retune(variants[pick.next()], float(rng.uniform(.97, 1.03)))
+        start = max(0.0, t) * SR
+        if name in PEAK_ON_MOTION: start -= loudest(snd)            # الذروة على الحركة
+        i = int(round(start))
+        if i < 0: snd, i = snd[-i:], 0                                # الحركة في أول الفيديو: نقص بداية السحبة
+        if i >= len(track) or not len(snd): continue
         seg = snd[:len(track) - i]; track[i:i + len(seg)] += seg; count += 1
+if bells > 1:
+    print(f'⚠️ [sfx] الجرس (shimmer/ding) {bells} مرات — القاعدة مرة وحدة بالكثير وبلحظة لها معنى')
 peak = np.abs(track).max()
 if peak > 10 ** (-18 / 20): track *= 10 ** (-18 / 20) / peak   # تداخل أصوات: نرجّعها تحت ‎-18
 track = track[:int(total * SR)]

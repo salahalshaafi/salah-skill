@@ -46,6 +46,7 @@ init)
   ffmpeg -v error -i src.mp4 -vf fps=30 -q:v 3 -y vfr/%05d.jpg
   ffmpeg -v error -i src.mp4 -ac 1 -ar 16000 -y audio16k.wav
   ffmpeg -v error -i src.mp4 -vn -c:a copy -y voice_src.m4a
+  python3 $ENG/orient.py src.mp4 vfr/00001.jpg   # اتجاه الفيديو: علامة تدوير الآيفون (2.4)
   echo "✅ init — المدة $D ث · $(ls vfr | wc -l) فريم";;
 palette)
   cd $WORK; python3 - "$KIT" "$2" <<'PY'
