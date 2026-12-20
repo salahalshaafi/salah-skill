@@ -190,19 +190,19 @@ def plan(P, removed, breath):
             cuts.append([a, b])
         tail = spans[-1][1] if spans else SRC_DUR
         if SRC_DUR - tail > .9: cuts.append([tail + .6, SRC_DUR])
-    cuts.sort(); merged = []
-    for a, b in cuts:
-        if merged and a <= merged[-1][1] + .03: merged[-1][1] = max(merged[-1][1], b)
-        else: merged.append([a, b])
+    joined = []                                                       # مناطق القص المتلاصقة تصير منطقة وحدة
+    for a, b in sorted(cuts):
+        if not joined or a > joined[-1][1] + .03: joined.append([a, b])
+        elif b > joined[-1][1]: joined[-1][1] = b
     keep, t = [], 0.0
-    for a, b in merged:
+    for a, b in joined:
         if a - t > .06: keep.append([round(t, 3), round(a, 3)])
         t = max(t, b)
     if SRC_DUR - t > .06: keep.append([round(t, 3), round(SRC_DUR, 3)])
     return keep
 
 def render(keep, out):
-    """يقص الفيديو الأصلي على مقاطع الإبقاء. تلاشي صوت 8ms على كل وصلة باش ما فيش طقة."""
+    """يقص الفيديو الأصلي على مقاطع الإبقاء. تلاشي صوت 6ms على كل وصلة باش ما فيش طقة."""
     pv = sh('ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
             'stream=pix_fmt,color_space,color_transfer,color_primaries', '-of', 'default=nw=1', SRC)
     v = dict(l.split('=', 1) for l in pv.splitlines() if '=' in l)
@@ -212,7 +212,7 @@ def render(keep, out):
         f.append(f'[0:v]trim=start={a}:end={b},setpts=PTS-STARTPTS[v{k}]')
         if has_a:
             d = b - a
-            f.append(f'[0:a]atrim=start={a}:end={b},asetpts=PTS-STARTPTS,afade=t=in:d=0.008,afade=t=out:st={max(0, d - .008):.3f}:d=0.008[a{k}]')
+            f.append(f'[0:a]atrim=start={a}:end={b},asetpts=PTS-STARTPTS,afade=t=in:d=0.006,afade=t=out:st={max(0, d - .006):.3f}:d=0.006[a{k}]')
         parts.append(f'[v{k}]' + (f'[a{k}]' if has_a else ''))
     f.append(''.join(parts) + f'concat=n={len(keep)}:v=1:a={1 if has_a else 0}[vo]' + ('[ao]' if has_a else ''))
     fc = os.path.join(OD, 'cut.fc'); open(fc, 'w').write(';\n'.join(f))
