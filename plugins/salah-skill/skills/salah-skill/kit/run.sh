@@ -2,6 +2,7 @@
 # © 2026 صلاح الشعافي. جميع الحقوق محفوظة — All rights reserved (LICENSE).
 # مهارة صلاح — خطوات المونتاج (بيئة سحابية لينكس). كل خطوة تنشغل لحالها:
 #   bash run.sh setup              ← أدوات + موديلات + خطوط (مرة بالجلسة)
+#   bash run.sh cut <خام.mp4> <نظيف.mp4> ["a-b,c-d"]  ← قص الممنتج: السكتات + الإعادات (خلي آخر محاولة)
 #   bash run.sh init <video.mp4>   ← مجلد شغل + فريمات + صوت
 #   bash run.sh palette [اسم]     ← لون الفيديو: يتبدّل تلقائياً عن آخر فيديو (الأسلوب نفسه)
 #   bash run.sh transcribe         ← تفريغ بقطع 10 و15 ث (اقرأ t10.log و t15.log وصحّح بنفسك)
@@ -37,8 +38,10 @@ setup)
   [ -f $M/silero_vad.onnx ] || curl -sL -o $M/silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
   [ -f $M/u2net_human_seg.onnx ] || curl -sL -o $M/u2net_human_seg.onnx https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net_human_seg.onnx
   echo "✅ setup";;
+cut)   # قص الممنتج قبل init: السكتات الطويلة تتقصّر، والإعادات اللي تعطيها تنشال، والقص على أهدى نقطة صوت
+  python3 $KIT/tools/cut.py "$2" "$3" "$4";;
 init)
-  mkdir -p $WORK/vfr $WORK/bt/person; cd $WORK
+  mkdir -p $WORK/vfr $WORK/bt/person; rm -f $WORK/vfr/*.jpg $WORK/bt/person/*; cd $WORK   # فيديو جديد = فريمات جديدة بس
   ln -sf "$(realpath "$2")" src.mp4
   cp $ENG/engine.html $ENG/engine.js $KIT/kit/theme.json $KIT/kit/cover.html . ; cp $FONTS/*.ttf .
   D=$(ffprobe -v error -show_entries format=duration -of csv=p=0 src.mp4)
