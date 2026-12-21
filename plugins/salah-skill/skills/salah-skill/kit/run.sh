@@ -2,8 +2,9 @@
 # © 2026 صلاح الشعافي. جميع الحقوق محفوظة — All rights reserved (LICENSE).
 # مهارة صلاح — خطوات المونتاج (بيئة سحابية لينكس). كل خطوة تنشغل لحالها:
 #   bash run.sh setup              ← أدوات + موديلات + خطوط (مرة بالجلسة)
-#   bash run.sh cut <خام.mp4> <نظيف.mp4> ["a-b,c-d"]  ← قص الممنتج: السكتات + الإعادات (خلي آخر محاولة)
 #   bash run.sh init <video.mp4>   ← مجلد شغل + فريمات + صوت
+#   bash run.sh takes [list|cut N|back N|breath [ث|off|on]|off]  ← قص الممنتج الآلي: الإعادات (آخر محاولة) + السكتات، وتفريغ الوصلات
+#   bash run.sh cut <خام.mp4> <نظيف.mp4> ["a-b,c-d"]  ← قص الممنتج باليد: مقاطع إعادة بالثواني + السكتات
 #   bash run.sh palette [اسم]     ← لون الفيديو: يتبدّل تلقائياً عن آخر فيديو (الأسلوب نفسه)
 #   bash run.sh transcribe         ← تفريغ بقطع 10 و15 ث (اقرأ t10.log و t15.log وصحّح بنفسك)
 #   bash run.sh align              ← بعد build_caps.py: الكلمات بعد السكتات على حافة الصوت بالضبط
@@ -36,6 +37,7 @@ setup)
   # huggingface محجوب بالسحابة — الموديلات من GitHub releases
   [ -d $M/sherpa-onnx-whisper-turbo ] || (cd $M && curl -sL https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-turbo.tar.bz2 | tar xj)
   [ -f $M/silero_vad.onnx ] || curl -sL -o $M/silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
+  [ -s $M/face_detection_yunet.onnx ] || curl -sfL -o $M/face_detection_yunet.onnx https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx || echo "⚠️ كاشف الوجه ما تحمّلش — فحص الوجه بيتخطّى"
   [ -f $M/u2net_human_seg.onnx ] || curl -sL -o $M/u2net_human_seg.onnx https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net_human_seg.onnx
   echo "✅ setup";;
 cut)   # قص الممنتج قبل init: السكتات الطويلة تتقصّر، والإعادات اللي تعطيها تنشال، والقص على أهدى نقطة صوت
@@ -65,6 +67,14 @@ json.dump(t, open('theme.json', 'w'), ensure_ascii=False, indent=1)
 print('🎨', name, '—', c['label'], '(آخر فيديو:', last, ')  ← سجّله بـ palette-history.json بعد التسليم')
 PY
   ;;
+takes)   # قص الممنتج الآلي على الأصل: الإعادات تنشال (الأخيرة تبقى) + السكتات تتقصّر، وبعدها تفريغ الوصلات للتأكد
+  cd $WORK; shift; python3 $ENG/takes.py . "$@"
+  if [ -f takes.todo ]; then NEW=$(cat takes.todo); rm -f takes.todo
+    rm -rf bt/person; mkdir -p bt/person
+    for f in c10.json c15.json c10_vad.json c15_vad.json caps.json voice.json t10.log t15.log; do [ -f $f ] && mv -f $f orig/stale_$f; done
+    bash "$KIT/run.sh" init "$NEW"; python3 $ENG/takes.py . stamp
+    if [ -s takes_joins.txt ]; then echo "🔍 الوصلات بعد القص (وصلات الإعادات أول) — تأكد إن ما فيش كلمة طايحة ولا نتفة:"
+      python3 $KIT/tools/win.py audio16k.wav $(cat takes_joins.txt) 2>/dev/null | tee takes_joins.log; fi; fi;;
 transcribe)
   cd $WORK; python3 $KIT/tools/transcribe2.py audio16k.wav c10.json 10 > t10.log 2>&1; python3 $KIT/tools/transcribe2.py audio16k.wav c15.json 15 > t15.log 2>&1
   cat t10.log; echo ====; cat t15.log; echo "مقاطع الكلام (VAD): c10_vad.json — جمل غامضة: python3 $KIT/tools/win.py audio16k.wav 39.7-42.2 …";;
@@ -91,12 +101,15 @@ encode)
   bash $ENG/master.sh ad-final.mp4 ad-master.mp4
   python3 $ENG/srt.py . ad-master;;
 check)   # الفحص النهائي: يطلع بالرمز 3 لو فيه ❌
-  cd $WORK; python3 $ENG/check.py . ${2:+"$(realpath "$2")"};;
+  cd $WORK
+  if [ -f caps.json ] && [ "$NOFACE" != 1 ]; then   # ولا حرف على الوجه (NOFACE=1 يتخطّاه)
+    cp $ENG/engine.js .; python3 $ENG/faces.py . && node $ENG/faceguard.js . > faceguard.log 2>&1 || echo "⚠️ فحص الوجه ما كملش — faceguard.log"; fi
+  python3 $ENG/check.py . ${2:+"$(realpath "$2")"};;
 style)   # قياس ستايل ريل مرجعي → $SALAH_HOME/salah-video/styles/<اسم>/
   [ -n "$2" ] || { echo "bash run.sh style <ملف|رابط> <اسم>"; exit 1; }
   python3 -c "import yt_dlp" 2>/dev/null || case "$2" in http*) pip install -q --break-system-packages yt-dlp || true;; esac
   python3 $ENG/style.py measure "$2" "$SALAH_HOME/salah-video/styles/${3:-ref}";;
 style-try)
   cd $WORK; python3 $ENG/style.py try "$SALAH_HOME/salah-video/styles/$2" . "${3:-1.0}";;
-*) sed -n 2,16p "$0";;
+*) sed -n 2,18p "$0";;
 esac

@@ -5,7 +5,7 @@
 #   ✅ سليم · ⚠️ شوفها بعينك · ❌ لا تسلّم (يطلع بالرمز 3).
 # الفحوص: الشكل والترميز · الصوت والصورة بنفس المدة · ألوان HDR · فك الملف كامل · فريمات سودا · تجمّد ·
 #         سكتات صوت · مستوى الصوت (-14 LUFS) · لقطات فاضية · الكابشن مع المدة · الغلاف وملف الترجمة ·
-#         عدد فريمات الرسم · تنبيهات المحرّك من الرسم. ويكتب check.json في مجلد الشغل.
+#         ولا حرف على الوجه (faceguard) · عدد فريمات الرسم · تنبيهات المحرّك من الرسم. ويكتب check.json في مجلد الشغل.
 import sys, os, re, json, subprocess  # بلا مكتبات برّا غير numpy
 import numpy as np
 
@@ -149,6 +149,30 @@ else:
     state = FAIL if any(l == FAIL for l, _ in found) else WARN if found else OK
     nw = sum(len(c.get('w') or []) for c in cards)
     note(state, 'الكابشن', f'{len(cards)} كرت · {nw} كلمة — ' + (' · '.join(m for _, m in found) or 'التوقيت سليم'))
+
+# 7ب) ولا حرف على الوجه (faceguard.json من run.sh check)
+fg = load('faceguard.json')
+if fg is None: note(WARN, 'الوجه', 'ما انفحصش (NOFACE=1، أو faceguard ما كملش — faceguard.log)')
+elif not fg.get('checked'): note(WARN, 'الوجه', 'ما لقيتش وجه في الفريمات — شوف بعينك إن ما فيش كلام على وجهه')
+else:
+    S = [x for x in fg.get('samples', []) if x.get('cover') is not None]
+    def runs(pred):
+        out = []
+        for x in S:
+            if pred(x['cover']):
+                if out and x['t'] - out[-1][1] <= .3: out[-1][1] = x['t']
+                else: out.append([x['t'], x['t']])
+        return out
+    bad = runs(lambda c: .03 <= c < .6)          # حروف أو كابشن داخل الوجه
+    whole = runs(lambda c: c >= .6)              # مشهد/كرت مغطّي الوجه كامل — غالبًا مقصود
+    light = runs(lambda c: .01 <= c < .03)
+    top = max((x['cover'] for x in S if .03 <= x['cover'] < .6), default=0)
+    if bad: note(FAIL, 'الوجه', f"رسم أو كابشن على وجهه {spans(bad)} (لين {top * 100:.0f}٪ من الوجه) — ارفعه فوق الراس أو صغّره"
+                 + (f' · وكرت مغطّيه كامل {spans(whole)}' if whole else ''))
+    elif light or whole:
+        msg = ([f'لمسة خفيفة على حافة الوجه {spans(light)}'] if light else []) + ([f'كرت مغطّي الوجه كامل {spans(whole)} — مقصود؟'] if whole else [])
+        note(WARN, 'الوجه', ' · '.join(msg))
+    else: note(OK, 'الوجه', f"{fg['checked']} فريم — ولا حرف على وجهه")
 
 # 8) ملفات التسليم + الرسم
 miss = [n for n in ('cover.png', os.path.splitext(os.path.basename(F))[0] + '.srt') if not os.path.isfile(os.path.join(work, n))]
