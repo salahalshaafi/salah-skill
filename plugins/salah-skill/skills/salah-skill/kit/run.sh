@@ -93,8 +93,8 @@ render)
   grep -h "engine\]" r1.log r2.log | sort -u || true; echo "فريمات: $(ls out | grep -c jpg)";;
 encode)
   cd $WORK; D=$(python3 -c "import json;print(json.load(open('caps.json'))['total'])"); F=$(python3 -c "print(round($D-0.45,3))")
-  [ -f sfx.json ] || echo '{}' > sfx.json; python3 $ENG/sfx.py .
   ffmpeg -v error -i voice_src.m4a -af "highpass=f=75,afftdn=nr=6:nf=-35,acompressor=threshold=-22dB:ratio=2.2:attack=12:release=180:makeup=2" -c:a aac -b:a 256k -ar 48000 -y cutz.mp4
+  [ -f sfx.json ] || echo '{}' > sfx.json; python3 $ENG/sfx.py .   # بعد cutz: الفراغات تتقاس من الصوت النهائي
   [ -f cover.png ] || node $KIT/tools/cover.js .
   N=$(ls out | grep -c jpg)
   ffmpeg -v error -nostats -framerate 30 -i out/%05d.jpg -loop 1 -i cover.png -i cutz.mp4 -i sfx.wav -filter_complex "[1:v]format=rgba,trim=end_frame=3[cv];[0:v][cv]overlay=0:0:eof_action=pass,scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p[vo];[2:a]aresample=48000,apad=pad_dur=2[a0];[3:a]aresample=48000[s];[a0][s]amix=inputs=2:duration=first:normalize=0[am];[am]atrim=0:$D,asetpts=PTS-STARTPTS,afade=t=out:st=$F:d=0.45[ao]" -map "[vo]" -map "[ao]" -frames:v $N -c:v libx264 -preset veryfast -crf 21 -maxrate 6M -bufsize 12M -profile:v high -pix_fmt yuv420p -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -r 30 -c:a aac -b:a 192k -ar 48000 -movflags +faststart -y ad-final.mp4

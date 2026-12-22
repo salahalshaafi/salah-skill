@@ -160,6 +160,11 @@ def loudest(x):
     return int(np.argmax(e))
 
 
+import sfx_gaps
+sfx_gaps.SR = SR
+GAPS, ENV = ([], None) if cfg.get('_over_voice') else sfx_gaps.voice_gaps(work, total)
+moved, dropped = [], []
+
 bells = 0
 for name, times in cfg.items():
     is_outro = name == 'outro'
@@ -177,6 +182,11 @@ for name, times in cfg.items():
         print(f'[sfx] صوت مش معروف: {name} — تجاهلته'); continue
     if name in BELLS and not is_outro: bells += len(times)
     for t in sorted(times):
+        if ENV is not None:                                          # المؤثر في الفراغ بين الكلمات، مش عليها
+            nt = sfx_gaps.fit_gap(t, GAPS)
+            if nt is None: dropped.append(f'{name}@{t:.2f}'); continue
+            if abs(nt - t) > .02: moved.append(f'{name} {t:.2f}→{nt:.2f}')
+            t = nt
         snd = retune(variants[pick.next()], float(rng.uniform(.97, 1.03)))
         start = max(0.0, t) * SR
         if name in PEAK_ON_MOTION: start -= loudest(snd)            # الذروة على الحركة
@@ -186,8 +196,14 @@ for name, times in cfg.items():
         seg = snd[:len(track) - i]; track[i:i + len(seg)] += seg; count += 1
 if bells > 1:
     print(f'⚠️ [sfx] الجرس (shimmer/ding) {bells} مرات — القاعدة مرة وحدة بالكثير وبلحظة لها معنى')
+if ENV is not None:                                                  # أي ذيل يوصل للكلام ينخفض
+    e = np.concatenate([ENV, np.zeros(max(0, len(track) - len(ENV)))])[:len(track)]
+    track *= 10 ** (-sfx_gaps.DUCK * e / 20)
+    if moved: print('[sfx] انزاح لأقرب فراغ: ' + ' · '.join(moved))
+    if dropped: print('[sfx] ما فيش فراغ قريب، انشالت: ' + ' · '.join(dropped))
 peak = np.abs(track).max()
-if peak > 10 ** (-18 / 20): track *= 10 ** (-18 / 20) / peak   # تداخل أصوات: نرجّعها تحت ‎-18
+lim = -18.0 if sfx_gaps.VOICE_DB is None else min(-18.0, sfx_gaps.VOICE_DB + 4)   # نسبةً لصوت المتكلم
+if peak > 10 ** (lim / 20): track *= 10 ** (lim / 20) / peak   # تداخل أصوات: نرجّعها تحت الحد
 track = track[:int(total * SR)]
 import soundfile as sf
 sf.write(os.path.join(work, 'sfx.wav'), np.stack([track, track], 1).astype(np.float32), SR)
