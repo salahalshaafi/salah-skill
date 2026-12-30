@@ -42,6 +42,7 @@ setup)
   [ -s $M/face_detection_yunet.onnx ] || curl -sfL -o $M/face_detection_yunet.onnx https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx || echo "⚠️ كاشف الوجه ما تحمّلش — فحص الوجه بيتخطّى"
   [ -f $M/u2net_human_seg.onnx ] || curl -sL -o $M/u2net_human_seg.onnx https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net_human_seg.onnx
   [ -s $M/rvm_resnet50_fp32.onnx ] || curl -sfL -o $M/rvm_resnet50_fp32.onnx https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_resnet50_fp32.onnx || { rm -f $M/rvm_resnet50_fp32.onnx; echo "⚠️ موديل القصّ الجديد ما تحمّلش — القصّ القديم (u2net) بيشتغل"; }
+  [ -s $M/birefnet_tiny.onnx ] || curl -sfL -o $M/birefnet_tiny.onnx https://github.com/ZhengPeng7/BiRefNet/releases/download/v1/BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx || { rm -f $M/birefnet_tiny.onnx; echo "⚠️ موديل الراس ما تحمّلش — القصّ بيشتغل بلا تدقيق الراس"; }
   echo "✅ setup";;
 cut)   # قص الممنتج قبل init: السكتات الطويلة تتقصّر، والإعادات اللي تعطيها تنشال، والقص على أهدى نقطة صوت
   python3 $KIT/tools/cut.py "$2" "$3" "$4";;
@@ -86,10 +87,10 @@ align)   # بعد build_caps.py: بداية كل كلمة بعد سكتة على
 voice)   # علو صوت المتكلم لكل فريم → voice.json (المحرّك يقراه تلقائيًا)
   cd $WORK; python3 $ENG/voice.py .;;
 masks)
-  cd $WORK   # القصّ الجديد (ذاكرة بين الفريمات). MATTE=u2 أو لو الموديل ما تحمّلش = القصّ القديم
+  cd $WORK   # القصّ الجديد (الجسم + تدقيق الراس + الحركة). PERSON_FAST=1 سريع · MATTE=u2 أو لو الموديل ما تحمّلش = القصّ القديم
   CUT=person.py; if [ "$MATTE" = u2 ] || [ ! -s $M/rvm_resnet50_fp32.onnx ]; then CUT=u2mask.py; fi
   python3 $KIT/tools/$CUT vfr bt/person cut "$2" > mask.log 2>&1 || { tail -5 mask.log; exit 1; }
-  echo "✅ ${CUT%.py}: $(ls bt/person | wc -l) فريم مقصوص";;
+  grep "⚠️" mask.log || true; echo "✅ ${CUT%.py}: $(ls bt/person | wc -l) فريم مقصوص";;
 preview)
   cd $WORK; shift; cp $ENG/engine.js .; node $ENG/render.js . preview "$@" | grep -v "^معاينة" || true; python3 $ENG/sheet.py . sheet.jpg "$@";;
 render)
