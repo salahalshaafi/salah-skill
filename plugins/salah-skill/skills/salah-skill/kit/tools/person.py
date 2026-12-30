@@ -1,9 +1,8 @@
 # مهارة صلاح — © 2026 صلاح الشعافي. جميع الحقوق محفوظة — All rights reserved (LICENSE).
-"""قصّ الشخص (3.2) — أربع طبقات فوق بعض:
-  1) الحركة: موديل بذاكرة (Robust Video Matting) يمشي على الفيديو كله — الجسم والإيد السريعة.
-  2) الراس: موديل أدقّ (BiRefNet) على مربع الراس بس — حواف الطاقية والشعر واللحية.
+"""قصّ الشخص (3.3) — كل موديل في اللي يتقنه:
+  1) الحركة: موديل بذاكرة (Robust Video Matting) يمشي على الفيديو كله — الجسم والإيد واللحية، ناعمة زي ما طلعت منه.
+  2) الراس: موديل أدقّ (BiRefNet) على الراس، وناخذوا منه الطاقية وأعلى الراس بس (تحتها يحلق خصل اللحية).
   3) «يتحرك مع الراس؟»: قطعة لونها زي الخلفية (شبك الطاقية قدام ستارة) تنعرف من حركتها مش من لونها.
-  4) اللحية: الشعر الطالع يتحسب شعرة شعرة من لونه، وما ينقصّش زي المقص.
 usage: person.py <vfr_dir> <out_dir> <mode> <spec>          نفس أوامر u2mask.py بالضبط
   mode=stats : أعلى الراس (y) لكل فريم، بلا ملفات
   mode=cut   : <out_dir>/NNNNN.png شفاف بمقاس الفريم
@@ -66,21 +65,24 @@ class Matter:
         x = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB).astype(np.float32).transpose(2, 0, 1)[None] / 255
         feed = {'src': x, 'downsample_ratio': np.array([DETAIL], np.float32)}
         feed.update({f'r{k + 1}i': m for k, m in enumerate(self.mem)})
-        _, pha, *self.mem = self.net.run(None, feed)
-        return pha[0, 0]
+        fgr, pha, *self.mem = self.net.run(None, feed)
+        return fgr[0], pha[0, 0]
 
 
-def sweep(net, path, ids, lead):
-    """مرور واحد بالترتيب المعطى: {فريم: قناع} بـ8 بت باش الذاكرة ما تكبرش"""
-    net.reset(); got = {}; want = set(ids)
+def sweep(net, path, ids, lead, got):
+    """مرور واحد بالترتيب المعطى، ويخلّي في got الأوضح: {فريم: (لون الشخص، قناع)} بـ8 بت باش الذاكرة ما تكبرش"""
+    net.reset(); want = set(ids)
     for i in lead + ids:
         img = cv2.imread(path(i))
         if img is None:
             continue
-        p = net(img)
-        if i in want:
-            got[i] = (p * 255).round().astype(np.uint8)
-    return got
+        f, p = net(img)
+        if i not in want:
+            continue
+        f = (f.transpose(1, 2, 0)[:, :, ::-1].clip(0, 1) * 255).astype(np.uint8); p = (p * 255).round().astype(np.uint8)
+        if i in got:
+            f0, p0 = got[i]; f = np.where((p0 >= p)[..., None], f0, f); p = np.maximum(p0, p)
+        got[i] = f, p
 
 
 def solid(a):
@@ -274,49 +276,6 @@ class Motion:
         return cv2.remap(alpha, xx + f[..., 0] * w / a.shape[1], yy + f[..., 1] * h / a.shape[0], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
 
-# ───────── 4) اللحية والشعر النازل
-def spread(img, mask, sigmas):
-    """لون المنطقة هذي ممدود لبرّاها (الأقرب أولًا)، ومعاه قدّاش واثقين فيه"""
-    m = mask.astype(np.float32); col = np.zeros_like(img); seen = np.zeros_like(m)
-    for s in sigmas:
-        k = cv2.GaussianBlur(m, (0, 0), s); c = cv2.GaussianBlur(img * m[..., None], (0, 0), s) / np.maximum(k, 1e-4)[..., None]
-        t = np.clip(k / .04, 0, 1) * (1 - seen); col += c * t[..., None]; seen += t
-    return col / np.maximum(seen, 1e-4)[..., None], seen.clip(0, 1)
-
-
-def strands(bgr, a, rvm, head):
-    """الموديل الدقيق يقصّ اللحية زي المقص. هنا نحسبوا الشعر بكسل بكسل: قدّاش لونه أقرب للشعر الغامق ولا للخلفية الفاتحة،
-    ونخلطوه مع نعومة موديل الحركة. تحت مستوى الطاقية بس، ووين الشعر أغمق من الخلفية بوضوح."""
-    h, w = a.shape; u = min(h, w) / 1080; top, cx, width = head
-    y0, y1 = int(max(0, top + .55 * width)), int(min(h, top + 2.3 * width)); x0, x1 = int(max(0, cx - .95 * width)), int(min(w, cx + .95 * width))
-    if y1 - y0 < 32 or x1 - x0 < 32:
-        return a
-    yy = np.arange(y0, y1, dtype=np.float32)[:, None]; xx = np.arange(x0, x1, dtype=np.float32)[None]
-    zone = np.clip((yy - top - .62 * width) / (.12 * width), 0, 1) * np.clip((top + 2.3 * width - yy) / (.3 * width), 0, 1) * np.clip((.95 * width - np.abs(xx - cx)) / (.15 * width), 0, 1)
-    cut = np.s_[y0:y1, x0:x1]; rv = rvm[cut].astype(np.float32) / 255; soft = solid(rvm)[cut]
-    al = a[cut] * (1 - zone) + np.minimum(a[cut], np.clip(soft * 1.6, 0, 1)) * zone     # ثنية ستارة لاصقة في اللحية: لازم الموديلين يتفقوا
-    img = cv2.GaussianBlur(bgr[cut], (0, 0), max(.3, .6 * u)).astype(np.float32); hard = (al > .5).astype(np.uint8)
-    if hard.min() == hard.max():
-        return a
-    out, deep = [cv2.distanceTransform(m, cv2.DIST_L2, 5) / u for m in (1 - hard, hard)]
-    q = lambda m: cv2.resize(m.astype(np.float32), None, fx=.25, fy=.25, interpolation=cv2.INTER_AREA); full = lambda m: cv2.resize(m, (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR)
-    F, sf = spread(q(img), q((deep >= 14) & (deep < 44)) > .6, [max(.5, v * u / 4) for v in (6, 14, 30)])
-    B, sb = spread(q(img), q((out >= 24) & (out < 66) & (rv < .05)) > .6, [max(.5, v * u / 4) for v in (8, 18, 40)])
-    sure = full(np.minimum(sf, sb) * np.clip((np.linalg.norm(F - B, axis=2) - 60) / 50, 0, 1) * np.clip((115 - F.mean(2)) / 40, 0, 1))
-    F, B = full(F), full(B); d = F - B
-    like = ((img - B) * d).sum(2) / np.maximum((d ** 2).sum(2), 1)           # 1 = لون الشعر، 0 = لون الغرفة
-    room = np.clip((cv2.GaussianBlur(like, (0, 0), 4 * u) - .06) / .20, 0, 1)
-    hair = .72 * soft * room + .28 * np.clip((like - .16) / .70, 0, 1)
-    hair = np.maximum(hair * np.clip((21 - out) / 11, 0, 1), np.clip((deep - 8) / 6, 0, 1))
-    _, lab = cv2.connectedComponents((hair > .12).astype(np.uint8)); body = np.zeros(lab.max() + 1, bool)
-    body[lab[deep > 6]] = True; body[0] = False                              # خيط بروحه بعيد عن اللحية = ثنية ستارة
-    hair = hair * cv2.GaussianBlur(cv2.dilate(body[lab].astype(np.float32), disk(4 * u)), (0, 0), 1.5 * u)
-    band = ((out < 24) & (deep < 14)).astype(np.float32)
-    k = cv2.GaussianBlur(sure * band, (0, 0), 2 * u) * band * zone
-    res = a.copy(); res[cut] = al * (1 - k) + hair * k
-    return res
-
-
 # ───────── التركيب
 def blend(base, sharp, wt):
     """جوّا مربع الراس: الموديل الدقيق. ومعاه من الأول أي قطعة سميكة ما شافهاش (إيد بعيدة عن الجسم)"""
@@ -343,6 +302,27 @@ def paint(bgr, a):
     return np.dstack([rgb.clip(0, 255), a * 255]).round().astype(np.uint8)
 
 
+def natural(bgr, fgr, a):
+    """قصّ موديل الحركة زي ما هو: حافة ناعمة بلون الشخص اللي الموديل حسبه، والداخل بكسلات الفيديو الأصلية"""
+    w = np.clip((.97 - a) / .12, 0, 1)[..., None]
+    return np.dstack([bgr * (1 - w) + fgr.astype(np.float32) * w, a * 255]).clip(0, 255)
+
+
+def crown(shape, head):
+    """وزن الطاقية: 1 من أعلى الراس لتحت حافة الطاقية، وينزل لـ0 قبل ما تبدا اللحية. وعلى الجناب ما يوصلش للإيد"""
+    h, w = shape; top, cx, width = head
+    y = np.clip((top + .76 * width - np.arange(h, dtype=np.float32)) / (.12 * width), 0, 1)
+    x = np.clip((.95 * width - np.abs(np.arange(w, dtype=np.float32) - cx)) / (.15 * width), 0, 1)
+    return np.outer(y, x)
+
+
+def join(low, cap, wt):
+    """تركيب قصّين شفافين فوق بعض بوزن، واللون محسوب بالشفافية باش ما يطلعش خط بينهم"""
+    a, b = low[..., 3:] * (1 - wt[..., None]), cap[..., 3:] * wt[..., None]; t = a + b
+    rgb = np.where(t > 0, (low[..., :3] * a + cap[..., :3] * b) / np.maximum(t, 1e-3), low[..., :3])
+    return np.dstack([rgb, t]).clip(0, 255).round().astype(np.uint8)
+
+
 def main():
     vfr, out, mode, spec = sys.argv[1:5]
     path = lambda i: f'{vfr}/{i:05d}.jpg'
@@ -352,7 +332,7 @@ def main():
         for a, b, step in parse(spec):
             for i in have(range(a, b + 1, step)):
                 net.reset(); img = cv2.imread(path(i)); net(img)
-                rows = np.where((net(img) > .5).sum(1) > 40)[0]
+                rows = np.where((net(img)[1] > .5).sum(1) > 40)[0]
                 print(i, int(rows[0]) if len(rows) else -1, flush=True)
         return
     fine = not os.environ.get('PERSON_FAST')
@@ -364,7 +344,7 @@ def main():
     os.makedirs(out, exist_ok=True)
     for a, b, step in parse(spec):
         ids = have(range(a, b + 1)); keys = sorted(set(ids[::EVERY] + ids[-1:])); raw = {}; done = {}
-        base = {}
+        base = {}; tint = {}
 
         def key(k):                                        # فريم مفتاحي: (قناع الراس الدقيق، وزنه، قطع مرشّحة من الحركة، وين مسموح، الراس)
             if k not in raw:
@@ -433,9 +413,8 @@ def main():
             run = part + tail
             before = have(range(s - WARM, s)) or have(range(s + WARM, s, -1))
             after = have(range(run[-1] + WARM, run[-1], -1)) or have(range(run[-1] - WARM, run[-1]))
-            fw = sweep(net, path, run, before)
-            bw = sweep(net, path, run[::-1], after)
-            base.update({i: np.maximum(fw[i], bw[i]) for i in run})
+            got = {}; sweep(net, path, run, before, got); sweep(net, path, run[::-1], after, got)
+            base.update({i: got[i][1] for i in run}); tint.update({i: got[i][0] for i in part}); del got
             if fine:                                       # حركة سريعة = المفتاحين يختلفوا = الفريم اللي بينهم ياخذ الموديل بنفسه
                 spans = [(x, y) for x, y in zip(keys, keys[1:]) if x <= e + EVERY and y >= s and x in base and y in base]
                 while spans:
@@ -445,14 +424,14 @@ def main():
             for i in part:
                 if (i - a) % step:
                     continue
-                al = solid(base[i])
-                if fine:
+                img = cv2.imread(path(i)); al = solid(base[i]); res = natural(img, tint.pop(i), al)
+                head = find_head(base[i]) if fine else None
+                if head is not None:
                     lo = max(k for k in keys if k <= i); hi = min(k for k in keys if k >= i); t = (i - lo) / max(1, hi - lo)
                     sharp = between(i, calm)[0]; wt = key(lo)[1] * (1 - t) + key(hi)[1] * t
-                    al = blend(al, sharp.astype(np.float32), wt); head = find_head(base[i])
-                    if head is not None:
-                        al = strands(cv2.imread(path(i)), al, base[i], head).astype(np.float32)
-                cv2.imwrite(f'{out}/{i:05d}.png', paint(cv2.imread(path(i)), al), [cv2.IMWRITE_PNG_COMPRESSION, 1])
+                    al = blend(al, sharp.astype(np.float32), wt)
+                    res = join(res, paint(img, al).astype(np.float32), crown(al.shape, head))
+                cv2.imwrite(f'{out}/{i:05d}.png', res.round().astype(np.uint8), [cv2.IMWRITE_PNG_COMPRESSION, 1])
                 print(i, flush=True)
             mo.forget(e - 10 - 3 * EVERY)
             for d in (base, raw, done):
