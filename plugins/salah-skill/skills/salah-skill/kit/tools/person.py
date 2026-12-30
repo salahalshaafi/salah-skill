@@ -1,8 +1,9 @@
 # مهارة صلاح — © 2026 صلاح الشعافي. جميع الحقوق محفوظة — All rights reserved (LICENSE).
-"""قصّ الشخص (3.1) — ثلاث طبقات فوق بعض:
+"""قصّ الشخص (3.2) — أربع طبقات فوق بعض:
   1) الحركة: موديل بذاكرة (Robust Video Matting) يمشي على الفيديو كله — الجسم والإيد السريعة.
   2) الراس: موديل أدقّ (BiRefNet) على مربع الراس بس — حواف الطاقية والشعر واللحية.
   3) «يتحرك مع الراس؟»: قطعة لونها زي الخلفية (شبك الطاقية قدام ستارة) تنعرف من حركتها مش من لونها.
+  4) اللحية: الشعر الطالع يتحسب شعرة شعرة من لونه، وما ينقصّش زي المقص.
 usage: person.py <vfr_dir> <out_dir> <mode> <spec>          نفس أوامر u2mask.py بالضبط
   mode=stats : أعلى الراس (y) لكل فريم، بلا ملفات
   mode=cut   : <out_dir>/NNNNN.png شفاف بمقاس الفريم
@@ -273,6 +274,49 @@ class Motion:
         return cv2.remap(alpha, xx + f[..., 0] * w / a.shape[1], yy + f[..., 1] * h / a.shape[0], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
 
+# ───────── 4) اللحية والشعر النازل
+def spread(img, mask, sigmas):
+    """لون المنطقة هذي ممدود لبرّاها (الأقرب أولًا)، ومعاه قدّاش واثقين فيه"""
+    m = mask.astype(np.float32); col = np.zeros_like(img); seen = np.zeros_like(m)
+    for s in sigmas:
+        k = cv2.GaussianBlur(m, (0, 0), s); c = cv2.GaussianBlur(img * m[..., None], (0, 0), s) / np.maximum(k, 1e-4)[..., None]
+        t = np.clip(k / .04, 0, 1) * (1 - seen); col += c * t[..., None]; seen += t
+    return col / np.maximum(seen, 1e-4)[..., None], seen.clip(0, 1)
+
+
+def strands(bgr, a, rvm, head):
+    """الموديل الدقيق يقصّ اللحية زي المقص. هنا نحسبوا الشعر بكسل بكسل: قدّاش لونه أقرب للشعر الغامق ولا للخلفية الفاتحة،
+    ونخلطوه مع نعومة موديل الحركة. تحت مستوى الطاقية بس، ووين الشعر أغمق من الخلفية بوضوح."""
+    h, w = a.shape; u = min(h, w) / 1080; top, cx, width = head
+    y0, y1 = int(max(0, top + .55 * width)), int(min(h, top + 2.3 * width)); x0, x1 = int(max(0, cx - .95 * width)), int(min(w, cx + .95 * width))
+    if y1 - y0 < 32 or x1 - x0 < 32:
+        return a
+    yy = np.arange(y0, y1, dtype=np.float32)[:, None]; xx = np.arange(x0, x1, dtype=np.float32)[None]
+    zone = np.clip((yy - top - .62 * width) / (.12 * width), 0, 1) * np.clip((top + 2.3 * width - yy) / (.3 * width), 0, 1) * np.clip((.95 * width - np.abs(xx - cx)) / (.15 * width), 0, 1)
+    cut = np.s_[y0:y1, x0:x1]; rv = rvm[cut].astype(np.float32) / 255; soft = solid(rvm)[cut]
+    al = a[cut] * (1 - zone) + np.minimum(a[cut], np.clip(soft * 1.6, 0, 1)) * zone     # ثنية ستارة لاصقة في اللحية: لازم الموديلين يتفقوا
+    img = cv2.GaussianBlur(bgr[cut], (0, 0), max(.3, .6 * u)).astype(np.float32); hard = (al > .5).astype(np.uint8)
+    if hard.min() == hard.max():
+        return a
+    out, deep = [cv2.distanceTransform(m, cv2.DIST_L2, 5) / u for m in (1 - hard, hard)]
+    q = lambda m: cv2.resize(m.astype(np.float32), None, fx=.25, fy=.25, interpolation=cv2.INTER_AREA); full = lambda m: cv2.resize(m, (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR)
+    F, sf = spread(q(img), q((deep >= 14) & (deep < 44)) > .6, [max(.5, v * u / 4) for v in (6, 14, 30)])
+    B, sb = spread(q(img), q((out >= 24) & (out < 66) & (rv < .05)) > .6, [max(.5, v * u / 4) for v in (8, 18, 40)])
+    sure = full(np.minimum(sf, sb) * np.clip((np.linalg.norm(F - B, axis=2) - 60) / 50, 0, 1) * np.clip((115 - F.mean(2)) / 40, 0, 1))
+    F, B = full(F), full(B); d = F - B
+    like = ((img - B) * d).sum(2) / np.maximum((d ** 2).sum(2), 1)           # 1 = لون الشعر، 0 = لون الغرفة
+    room = np.clip((cv2.GaussianBlur(like, (0, 0), 4 * u) - .06) / .20, 0, 1)
+    hair = .72 * soft * room + .28 * np.clip((like - .16) / .70, 0, 1)
+    hair = np.maximum(hair * np.clip((21 - out) / 11, 0, 1), np.clip((deep - 8) / 6, 0, 1))
+    _, lab = cv2.connectedComponents((hair > .12).astype(np.uint8)); body = np.zeros(lab.max() + 1, bool)
+    body[lab[deep > 6]] = True; body[0] = False                              # خيط بروحه بعيد عن اللحية = ثنية ستارة
+    hair = hair * cv2.GaussianBlur(cv2.dilate(body[lab].astype(np.float32), disk(4 * u)), (0, 0), 1.5 * u)
+    band = ((out < 24) & (deep < 14)).astype(np.float32)
+    k = cv2.GaussianBlur(sure * band, (0, 0), 2 * u) * band * zone
+    res = a.copy(); res[cut] = al * (1 - k) + hair * k
+    return res
+
+
 # ───────── التركيب
 def blend(base, sharp, wt):
     """جوّا مربع الراس: الموديل الدقيق. ومعاه من الأول أي قطعة سميكة ما شافهاش (إيد بعيدة عن الجسم)"""
@@ -405,7 +449,9 @@ def main():
                 if fine:
                     lo = max(k for k in keys if k <= i); hi = min(k for k in keys if k >= i); t = (i - lo) / max(1, hi - lo)
                     sharp = between(i, calm)[0]; wt = key(lo)[1] * (1 - t) + key(hi)[1] * t
-                    al = blend(al, sharp.astype(np.float32), wt)
+                    al = blend(al, sharp.astype(np.float32), wt); head = find_head(base[i])
+                    if head is not None:
+                        al = strands(cv2.imread(path(i)), al, base[i], head).astype(np.float32)
                 cv2.imwrite(f'{out}/{i:05d}.png', paint(cv2.imread(path(i)), al), [cv2.IMWRITE_PNG_COMPRESSION, 1])
                 print(i, flush=True)
             mo.forget(e - 10 - 3 * EVERY)
