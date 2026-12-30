@@ -40,7 +40,9 @@ rec = sherpa_onnx.OfflineRecognizer.from_whisper(
 out = []
 for ch in chunks:
     a = max(0, int((ch[0][0] - 0.3) * sr)); b = min(len(wav), int((ch[-1][1] + 0.4) * sr))
-    st = rec.create_stream(); st.accept_waveform(sr, wav[a:b]); rec.decode_stream(st)
+    st = rec.create_stream()
+    if hasattr(st, 'set_option'): st.set_option('max_tokens_per_second', '20')   # الليبي يحتاج رموز أكثر: بلا هذا نسخ sherpa-onnx الجديدة تقص آخر الجملة
+    st.accept_waveform(sr, wav[a:b]); rec.decode_stream(st)
     try:
         txt = st.result.text.strip()
     except Exception as e:

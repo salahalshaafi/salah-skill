@@ -8,7 +8,7 @@
 #   bash run.sh palette [اسم]     ← لون الفيديو: يتبدّل تلقائياً عن آخر فيديو (الأسلوب نفسه)
 #   bash run.sh transcribe         ← تفريغ بقطع 10 و15 ث (اقرأ t10.log و t15.log وصحّح بنفسك)
 #   bash run.sh align              ← بعد build_caps.py: الكلمات بعد السكتات على حافة الصوت بالضبط
-#   bash run.sh masks "1-100,2290-2500"   ← قصّ الشخص للحظات العمق، بحواف ناعمة بلا هالة (أرقام فريمات)
+#   bash run.sh masks "1-100,2290-2500"   ← قصّ الشخص للحظات العمق: الشعر والإيد السريعة، بلا قطع من الخلفية (أرقام فريمات · MATTE=u2 للقديم)
 #   bash run.sh preview 1.0 14.2 …        ← معاينة + sheet.jpg
 #   bash run.sh voice              ← نبض الصوت لكل فريم (لـMV.voice «صوتك يرسم»)
 #   bash run.sh render             ← رسم كل الفريمات (نصفين بالتوازي)
@@ -34,11 +34,14 @@ setup)
   [ -s $FONTS/Cairo-VF.ttf ] || curl -sfL -o $FONTS/Cairo-VF.ttf "$GF/cairo/Cairo%5Bslnt,wght%5D.ttf"
   # أصوات حقيقية (Kenney، رخصة CC0 = ملك عام) — تتحمّل هني، مش موزّعة مع المهارة. لو فشلت، المؤثرات المولّدة تشتغل
   mkdir -p $SALAH_HOME/sfx-cc0; for r in kenney-interface-sounds kenney-ui-audio; do [ -d $SALAH_HOME/sfx-cc0/$r ] || git clone -q --depth 1 https://github.com/Calinou/$r.git $SALAH_HOME/sfx-cc0/$r 2>/dev/null || echo "⚠️ ما تحمّلتش $r — المؤثرات المولّدة بتشتغل"; done
+  # 500 مؤثر للمونتاج (سحبات وضربات وكتابة…، رخصة CC0) — مثبّتة على نسخة راجعناها
+  F=$SALAH_HOME/sfx-cc0/free-sound-effects; [ -d $F/sfx ] || { mkdir -p $F && curl -sfL https://github.com/sat0oshi/free-sound-effects/archive/8bf25f5d6e7fd6b56fbed08f0e7381dfdabcfd1c.tar.gz | tar xz -C $F --strip-components=1; } || { rm -rf $F; echo "⚠️ مكتبة المؤثرات ما تحمّلتش — أصوات Kenney بتشتغل"; }
   # huggingface محجوب بالسحابة — الموديلات من GitHub releases
   [ -d $M/sherpa-onnx-whisper-turbo ] || (cd $M && curl -sL https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-turbo.tar.bz2 | tar xj)
   [ -f $M/silero_vad.onnx ] || curl -sL -o $M/silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
   [ -s $M/face_detection_yunet.onnx ] || curl -sfL -o $M/face_detection_yunet.onnx https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx || echo "⚠️ كاشف الوجه ما تحمّلش — فحص الوجه بيتخطّى"
   [ -f $M/u2net_human_seg.onnx ] || curl -sL -o $M/u2net_human_seg.onnx https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net_human_seg.onnx
+  [ -s $M/rvm_resnet50_fp32.onnx ] || curl -sfL -o $M/rvm_resnet50_fp32.onnx https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_resnet50_fp32.onnx || { rm -f $M/rvm_resnet50_fp32.onnx; echo "⚠️ موديل القصّ الجديد ما تحمّلش — القصّ القديم (u2net) بيشتغل"; }
   echo "✅ setup";;
 cut)   # قص الممنتج قبل init: السكتات الطويلة تتقصّر، والإعادات اللي تعطيها تنشال، والقص على أهدى نقطة صوت
   python3 $KIT/tools/cut.py "$2" "$3" "$4";;
@@ -83,7 +86,10 @@ align)   # بعد build_caps.py: بداية كل كلمة بعد سكتة على
 voice)   # علو صوت المتكلم لكل فريم → voice.json (المحرّك يقراه تلقائيًا)
   cd $WORK; python3 $ENG/voice.py .;;
 masks)
-  cd $WORK; python3 $KIT/tools/u2mask.py vfr bt/person cut "$2" > mask.log 2>&1; ls bt/person | wc -l;;
+  cd $WORK   # القصّ الجديد (ذاكرة بين الفريمات). MATTE=u2 أو لو الموديل ما تحمّلش = القصّ القديم
+  CUT=person.py; if [ "$MATTE" = u2 ] || [ ! -s $M/rvm_resnet50_fp32.onnx ]; then CUT=u2mask.py; fi
+  python3 $KIT/tools/$CUT vfr bt/person cut "$2" > mask.log 2>&1 || { tail -5 mask.log; exit 1; }
+  echo "✅ ${CUT%.py}: $(ls bt/person | wc -l) فريم مقصوص";;
 preview)
   cd $WORK; shift; cp $ENG/engine.js .; node $ENG/render.js . preview "$@" | grep -v "^معاينة" || true; python3 $ENG/sheet.py . sheet.jpg "$@";;
 render)

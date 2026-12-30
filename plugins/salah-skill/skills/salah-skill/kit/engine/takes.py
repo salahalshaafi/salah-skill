@@ -105,7 +105,9 @@ def build_phrases():
     out = []
     for g in groups:
         a, b = g[0][0], g[-1][1]
-        st = rec.create_stream(); st.accept_waveform(SR, wav[max(0, int((a - .15) * SR)):min(len(wav), int((b + .2) * SR))])
+        st = rec.create_stream()
+        if hasattr(st, 'set_option'): st.set_option('max_tokens_per_second', '20')   # الليبي يحتاج رموز أكثر: بلا هذا نسخ sherpa-onnx الجديدة تقص آخر الجملة
+        st.accept_waveform(SR, wav[max(0, int((a - .15) * SR)):min(len(wav), int((b + .2) * SR))])
         rec.decode_stream(st)
         try: txt = st.result.text.strip()
         except Exception: txt = ''
