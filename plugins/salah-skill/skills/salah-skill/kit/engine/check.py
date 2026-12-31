@@ -5,7 +5,8 @@
 #   ✅ سليم · ⚠️ شوفها بعينك · ❌ لا تسلّم (يطلع بالرمز 3).
 # الفحوص: الشكل والترميز · الصوت والصورة بنفس المدة · ألوان HDR · فك الملف كامل · فريمات سودا · تجمّد ·
 #         سكتات صوت · مستوى الصوت (-14 LUFS) · لقطات فاضية · الكابشن مع المدة · الغلاف وملف الترجمة ·
-#         ولا حرف على الوجه (faceguard) · عدد فريمات الرسم · تنبيهات المحرّك من الرسم. ويكتب check.json في مجلد الشغل.
+#         ولا حرف على الوجه (faceguard) · عدد فريمات الرسم · تنبيهات المحرّك من الرسم ·
+#         الأدوات (deps.json) · اللقطات المدخّلة اللي ما تطابقتش (match.json). ويكتب check.json في مجلد الشغل.
 import sys, os, re, json, subprocess  # بلا مكتبات برّا غير numpy
 import numpy as np
 
@@ -185,6 +186,21 @@ warns = set()
 for lg in ('r1.log', 'r2.log'):
     p = os.path.join(work, lg)
     if os.path.isfile(p): warns |= {l.strip() for l in open(p, encoding='utf-8', errors='replace') if '[engine]' in l}
+# 9) الأدوات (deps.py من run.sh check) واللقطات المدخّلة (match.py)
+dp = load('deps.json')
+if dp:
+    bad_t = [r['name'] for r in dp.get('checks', []) if r['state'] != OK]
+    note(WARN if bad_t else OK, 'الأدوات', ('شوف bash run.sh doctor: ' + '، '.join(bad_t)) if bad_t else 'كل الأدوات بنسخها الصح')
+mt = load('match.json')
+if mt and mt.get('assets'):
+    scn = open(os.path.join(work, 'scenes.js'), encoding='utf-8', errors='replace').read() if os.path.isfile(os.path.join(work, 'scenes.js')) else ''
+    used = {k: x for k, x in mt['assets'].items() if not scn or k in scn}          # اللي يستعمله الفيديو فعلًا
+    fitted = lambda k: f"MV.fit('{k}')" in scn or f'MV.fit("{k}")' in scn
+    off = [k for k, x in used.items() if x.get('kind') == 'photo' and x.get('notes') and scn and not fitted(k)]
+    left = [k for k, x in used.items() if x.get('left') and (not scn or fitted(k))]
+    if off: note(WARN, 'المطابقة', 'لقطات ما تركبش على التصوير وما عليهاش MV.fit: ' + '، '.join(off[:4]))
+    elif left: note(WARN, 'المطابقة', 'بعد الفلتر باقي فرق: ' + '، '.join(f"{k} ({'، '.join(mt['assets'][k]['left'])})" for k in left[:3]))
+    else: note(OK, 'المطابقة', f"{len(used)} لقطة مدخّلة تركب على التصوير")
 if warns: note(WARN, 'المحرّك', f'{len(warns)} تنبيه من الرسم: ' + ' | '.join(sorted(warns))[:220])
 elif os.path.isfile(os.path.join(work, 'r1.log')): note(OK, 'المحرّك', 'الرسم بلا تنبيهات')
 finish()

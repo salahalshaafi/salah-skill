@@ -16,6 +16,7 @@
      MV.level · MV.voice · MV.glyphs · MV.image · MV.preload  (2.2)
      MV.mood · MV.curve · MV.go · MV.pop · MV.chain · MV.span · MV.bend  (2.3 التوقيت الحي)
      MV.focus · MV.frontBlur · MV.soften  (2.3 عمق الميدان)
+     MV.look · MV.fit  (2.8 مزاج الصورة · مطابقة اللقطات المدخّلة)
 */
 (function () {
   'use strict';
@@ -732,6 +733,70 @@
     try { fn(); } finally { X.restore(); }
   };
 
+  /* ── مزاج الصورة (2.8) ────────────────────────────────────────
+     MV.look(t, 'memory', { start, end, amount: 1, only: 'all' | 'back' })   ← في طبقة 'video'، بعد باقي طبقات الفيديو
+       يلوّن اللي انرسم لين الآن (الفيديو + لحظات العمق)، والكروت والكابشن فوقه يقعدوا بألوان اللوحة.
+       'memory'  ذكرى: دفا، أسود مرفوع، تباين أهدى، حبيبات ناعمة، إطار يغمق من الأطراف — لقصة شخصية أو «زمان»
+       'doc'     وثائقي: ألوان أهدى، توهّج خفيف حوالين الضو، حبيبات أنعم — لجملة فيها وزن أو معلومة ثقيلة
+       'night'   ليل: بارد وغامق شوية، والراس يقعد واضح — لتأمل هادي
+       only: 'back' = الخلفية بس تتلوّن وصلاح يقعد بلونه الطبيعي فوقها (يحتاج masks للمدى) — فصل عمق بلا ما نلمسوا وجهه.
+       الدخول والخروج تدريجي (fade ثانية، افتراضي .35)، والحبيبات تتغيّر كل فريم بنفس الترتيب كل مرة (الرسم يتعاد زي ما هو). */
+  const LOOKS = {
+    memory: { css: 'sepia(.38) saturate(1.08) contrast(.86) brightness(1.05)', lift: [40, 28, 14, .55], tint: ['#ff9a3c', .14], grain: .09, vig: .4, glow: .1 },
+    doc:    { css: 'saturate(.58) contrast(1.12) brightness(.95)', lift: [14, 18, 20, .45], tint: ['#d8c49a', .09], grain: .055, vig: .3, glow: .3 },
+    night:  { css: 'saturate(.62) brightness(.76) contrast(1.08)', lift: [4, 12, 30, .55], tint: ['#4f7fd0', .17], grain: .05, vig: .5, glow: 0 }
+  };
+  const LK = { grain: null };
+  function grainTile() {                     // بلاطة حبيبات 256² مولّدة مرة وحدة من مولّد أرقام ثابت البذرة
+    if (LK.grain) return LK.grain;
+    const n = 256, c = Object.assign(document.createElement('canvas'), { width: n, height: n }), g = c.getContext('2d');
+    const im = g.createImageData(n, n); let s = 0x5a1a7;
+    const rnd = () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return ((s >>> 0) % 1000) / 1000; };
+    for (let i = 0; i < im.data.length; i += 4) { const v = 128 + ((rnd() + rnd() + rnd()) / 3 - .5) * 190; im.data[i] = im.data[i + 1] = im.data[i + 2] = v; im.data[i + 3] = 255; }
+    g.putImageData(im, 0, 0); return (LK.grain = c);
+  }
+  MV.look = function (t, name, o = {}) {
+    const L = LOOKS[name];
+    if (!L) { warn(`look: «${name}» مش معروف (${Object.keys(LOOKS).join(' · ')})`); return 0; }
+    const s0 = o.start != null ? o.start : 0, s1 = o.end != null ? o.end : 1e9, fd = o.fade != null ? o.fade : .35;
+    const k = clamp01(o.amount != null ? o.amount : 1) * MV.curve('soft', (t - s0) / fd) * (1 - MV.curve('soft', (t - (s1 - fd)) / fd));
+    if (k <= .005) return 0;
+    const back = o.only === 'back';
+    if (back && !(PRS_OK && PRS.naturalWidth)) warn('look: only:"back" يحتاج الشخص مقصوص — شغّل masks للمدى (الفريم كامل بيتلوّن)');
+    const [src, gs] = scratch('lookSrc', W, H); gs.drawImage(cv, 0, 0);       // نسخة من اللي انرسم لين الآن
+    const [fx, gf] = scratch('lookFx', W, H);
+    gf.filter = L.css; gf.drawImage(src, 0, 0); gf.filter = 'none';
+    if (L.glow) {                                                              // توهّج: الضو بس، مغبّش، فوق الصورة بـscreen
+      const [hl, gh] = scratch('lookGlow', W / 4, H / 4);
+      gh.filter = 'brightness(.75) contrast(3.2) blur(7px)'; gh.drawImage(src, 0, 0, W / 4, H / 4); gh.filter = 'none';
+      gf.globalCompositeOperation = 'screen'; gf.globalAlpha = L.glow; gf.drawImage(hl, 0, 0, W, H); gf.globalAlpha = 1;
+    }
+    const [r, g, b, la] = L.lift;                                              // أسود مرفوع: الغامق ما يوصلش للصفر
+    gf.globalCompositeOperation = 'lighten'; gf.fillStyle = `rgba(${r},${g},${b},${la})`; gf.fillRect(0, 0, W, H);
+    gf.globalCompositeOperation = 'soft-light'; gf.fillStyle = rgba(L.tint[0], L.tint[1] * 4); gf.fillRect(0, 0, W, H);
+    gf.globalCompositeOperation = 'overlay'; gf.globalAlpha = L.grain;
+    const f = Math.round(t * (MV.fps || 30)), ox = (f * 97) % 256, oy = (f * 61) % 256;
+    gf.fillStyle = gf.createPattern(grainTile(), 'repeat'); gf.translate(-ox, -oy); gf.fillRect(ox, oy, W, H); gf.setTransform(1, 0, 0, 1, 0, 0);
+    gf.globalAlpha = 1; gf.globalCompositeOperation = 'source-over';
+    if (L.vig) {
+      const v = gf.createRadialGradient(W / 2, H * .42, H * .28, W / 2, H * .45, H * .78);
+      v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, `rgba(0,0,0,${L.vig})`); gf.fillStyle = v; gf.fillRect(0, 0, W, H);
+    }
+    X.save(); X.setTransform(1, 0, 0, 1, 0, 0); X.globalAlpha = k; X.drawImage(fx, 0, 0); X.restore();
+    if (back) MV.person();
+    return k;
+  };
+
+  /* ── مطابقة اللقطات المدخّلة (2.8) ────────────────────────────
+     bash run.sh match <صورة|مقطع…> يقيس كل لقطة مقابل تصوير صلاح ويكتب match.json.
+     MV.fit('shot.png') → فلتر جاهز ('brightness(..) contrast(..) saturate(..)') يقرّب اللقطة لإضاءة الفيديو، أو 'none'.
+       X.save(); X.filter = MV.fit('shot.png'); X.drawImage(MV.image('shot.png'), …); X.restore(); */
+  let MATCH = {};
+  MV.fit = function (src) {
+    const base = String(src || '').split('/').pop(), m = MATCH[src] || MATCH[base];
+    return m && m.filter ? m.filter : 'none';
+  };
+
   /* ── التهيئة ─────────────────────────────────────────────── */
   window.init = async function (data) {
     data = data || {};
@@ -749,6 +814,7 @@
     window.ON_ACC = th.onAcc || (luminance(ACC) > .45 ? INK : '#FFFFFF');
     MV.cards = caps.cards; MV.total = data.total || caps.total || 0; MV.fps = data.fps || 30; MV.theme = th;
     VOICE = data.voice && Array.isArray(data.voice.v) ? data.voice : null;
+    MATCH = (data.match && data.match.assets) || {};
     if (!window.SCENES) window.SCENES = [{ s: 0, e: 1e9, m: R_FULL }];
 
     const fam = th.font || 'Tajawal';

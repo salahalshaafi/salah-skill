@@ -14,6 +14,8 @@
 #   bash run.sh render             ← رسم كل الفريمات (نصفين بالتوازي)
 #   bash run.sh encode             ← صوت نظيف + مؤثرات + الغلاف أول فريم + ‎-14 LUFS + srt
 #   bash run.sh check [ملف]        ← الفحص النهائي قبل التسليم: ❌ = لا تسلّم
+#   bash run.sh doctor             ← فحص الأدوات: موجودة، نسختها تكفي، والملفات المحمّلة حقيقية (2.8)
+#   bash run.sh match <صورة|مقطع…>  ← أي لقطة مدخّلة مقابل تصوير صلاح: الإضاءة والتباين والحدّة + فلتر يقرّبها (2.8)
 #   bash run.sh style <ملف|رابط> <اسم>   ← قياس ستايل ريل مرجعي: القص والألوان والصوت + لوحات + مسودة
 #   bash run.sh style-try <اسم> <ثانية>  ← قبل/بعد: الأصل جنب فريم من فيديو صلاح بألوان الستايل
 set -e
@@ -39,7 +41,11 @@ setup)
   [ -f $M/silero_vad.onnx ] || curl -sL -o $M/silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
   [ -s $M/face_detection_yunet.onnx ] || curl -sfL -o $M/face_detection_yunet.onnx https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx || echo "⚠️ كاشف الوجه ما تحمّلش — فحص الوجه بيتخطّى"
   [ -f $M/u2net_human_seg.onnx ] || curl -sL -o $M/u2net_human_seg.onnx https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net_human_seg.onnx
-  echo "✅ setup";;
+  echo "✅ setup"; python3 $ENG/deps.py --quiet;;   # التحميل نجح فعلًا؟ (صفحة خطأ بدل موديل، خط ناقص، نسخة قديمة)
+doctor)   # فحص الأدوات لحاله — يطلع بالرمز 4 لو فيه ❌
+  WORK=$WORK python3 $ENG/deps.py;;
+match)    # اللقطات المدخّلة مقابل تصوير صلاح → match.json (MV.fit في scenes.js)
+  shift; A=(); for f in "$@"; do A+=("$(realpath "$f")"); done; cd $WORK; python3 $ENG/match.py . "${A[@]}";;
 cut)   # قص الممنتج قبل init: السكتات الطويلة تتقصّر، والإعادات اللي تعطيها تنشال، والقص على أهدى نقطة صوت
   python3 $KIT/tools/cut.py "$2" "$3" "$4";;
 init)
@@ -104,6 +110,7 @@ check)   # الفحص النهائي: يطلع بالرمز 3 لو فيه ❌
   cd $WORK
   if [ -f caps.json ] && [ "$NOFACE" != 1 ]; then   # ولا حرف على الوجه (NOFACE=1 يتخطّاه)
     cp $ENG/engine.js .; python3 $ENG/faces.py . && node $ENG/faceguard.js . > faceguard.log 2>&1 || echo "⚠️ فحص الوجه ما كملش — faceguard.log"; fi
+  WORK=$WORK python3 $ENG/deps.py --quiet >/dev/null 2>&1 || true   # deps.json ← صف «الأدوات» في الفحص
   python3 $ENG/check.py . ${2:+"$(realpath "$2")"};;
 style)   # قياس ستايل ريل مرجعي → $SALAH_HOME/salah-video/styles/<اسم>/
   [ -n "$2" ] || { echo "bash run.sh style <ملف|رابط> <اسم>"; exit 1; }
@@ -111,5 +118,5 @@ style)   # قياس ستايل ريل مرجعي → $SALAH_HOME/salah-video/sty
   python3 $ENG/style.py measure "$2" "$SALAH_HOME/salah-video/styles/${3:-ref}";;
 style-try)
   cd $WORK; python3 $ENG/style.py try "$SALAH_HOME/salah-video/styles/$2" . "${3:-1.0}";;
-*) sed -n 2,18p "$0";;
+*) sed -n 2,20p "$0";;
 esac
