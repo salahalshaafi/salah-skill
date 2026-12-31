@@ -151,7 +151,10 @@
       const touch = runs[y].filter(([p, q]) => q >= prev[0] - 3 && p <= prev[1] + 3);
       if (!touch.length) { if (found && ++miss > 6) break; continue; }   // فراغ صغير في القناع ما يقطعش التتبع
       miss = 0; found = true;
-      const p = Math.min(...touch.map(r => r[0])), q = Math.max(...touch.map(r => r[1]));
+      /* إيد مرفوعة جنب الراس تلمس الكتف: نلمّوا المقاطع القريبة (فتحة ≤32px)، ولو قعد أكثر من جسم ناخذوا الأعرض = الراس */
+      const parts = touch.sort((a, b) => a[0] - b[0]).reduce((m, r) => {
+        const l = m[m.length - 1]; if (l && r[0] - l[1] <= 8) l[1] = Math.max(l[1], r[1]); else m.push([r[0], r[1]]); return m; }, []);
+      const [p, q] = parts.reduce((a, b) => (b[1] - b[0] > a[1] - a[0] ? b : a));
       rows[y] = [p * S, q * S]; prev = [p, q];
     }
     MASK.src = src; MASK.rows = rows; return rows;

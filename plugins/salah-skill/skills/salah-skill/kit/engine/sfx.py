@@ -89,21 +89,33 @@ def make(name):
 # ── الأصوات الحقيقية (CC0) ─────────────────────────────────────────
 BASE = os.path.expanduser(os.environ.get('SALAH_HOME', '~'))
 BANK_DIR = os.environ.get('SFX_BANK', os.path.join(BASE, 'sfx-cc0'))
-REAL = {   # اسم الصوت ← ملفات Kenney المناسبة (اخترناها بقياس طولها وحركة نغمتها)
-    'whoosh_up':   ['maximize_001', 'maximize_004', 'open_002', 'open_003'],
-    'whoosh_down': ['minimize_001', 'minimize_002', 'minimize_004', 'close_002', 'close_003'],
-    'shimmer':     ['confirmation_003', 'glass_004'],
-    'ding':        ['confirmation_001', 'confirmation_002', 'confirmation_004', 'glass_001'],
-    'pop':         ['drop_002', 'drop_003', 'drop_004', 'pluck_001', 'pluck_002'],
-    'tap':         ['select_001', 'select_002', 'tick_004'],
-    'click':       ['click_002', 'click_003', 'click_005'],
+REAL = {   # اسم الصوت ← الملفات المناسبة: السحبات الحقيقية أول (3.0)، وأصوات Kenney القديمة قاعدة معاها
+    'whoosh_up':   ['whoosh-medium-soft', 'whoosh-fast-soft', 'reverse-whoosh-short-soft', 'zip-in-soft', 'move-zoom-in', 'maximize_001', 'maximize_004'],
+    'whoosh_down': ['zip-out-soft', 'whoosh-medium-medium', 'swish-soft', 'swish-medium', 'move-zoom-out', 'minimize_001', 'minimize_002'],
+    'shimmer':     ['notification-success-sparkle', 'confirmation_003', 'glass_004'],
+    'ding':        ['notification-success-warm', 'tone-ding-high', 'confirmation_001', 'confirmation_002', 'confirmation_004', 'glass_001'],
+    'pop':         ['pop-medium-bubble', 'pop-small-bubble', 'drop_002', 'drop_003', 'drop_004', 'pluck_001', 'pluck_002'],
+    'tap':         ['click-tap-firm', 'select_001', 'select_002', 'tick_004'],
+    'click':       ['click-mouse-medium', 'click-mouse-firm', 'click_002', 'click_003', 'click_005'],
+    # أسماء جديدة (3.0): كل واحد لمعنى محدد في المشهد
+    'typing':      ['keyboard-typing-quick-short', 'keyboard-typing-steady-short'],
+    'message':     ['notification-message-in-clear', 'notification-message-out-clear'],
+    'error':       ['notification-error-soft', 'notification-failure-low', 'digital-denied'],
+    'count':       ['data-countup-short', 'data-countup-medium'],
+    'paper':       ['foley-paper-slide', 'props-page-turn', 'writing-highlighter'],
+    'camera':      ['mechanical-shutter-light', 'mechanical-shutter-heavy'],
+    'cash':        ['money-register', 'money-coin-drop'],
+    'impact':      ['impact-heavy-soft', 'boom-hit-soft', 'impact-medium-firm'],
+    'riser':       ['riser-1s-soft'],
+    'glitch':      ['digital-glitch-subtle', 'digital-signal-drop'],
 }
-PEAK = {'whoosh_up': -21, 'whoosh_down': -21, 'shimmer': -24, 'ding': -23, 'pop': -23, 'tap': -24, 'click': -25}
+PEAK = {'whoosh_up': -21, 'whoosh_down': -21, 'shimmer': -24, 'ding': -23, 'pop': -23, 'tap': -24, 'click': -25,
+        'typing': -25, 'message': -23, 'error': -23, 'count': -25, 'paper': -23, 'camera': -23, 'cash': -23, 'impact': -20, 'riser': -23, 'glitch': -24}
 _files = {}
 if os.path.isdir(BANK_DIR):
     for root, _, fs in os.walk(BANK_DIR):
         for f in fs:
-            if f.endswith('.wav') or f.endswith('.ogg'): _files.setdefault(os.path.splitext(f)[0], os.path.join(root, f))
+            if f.endswith(('.wav', '.ogg', '.mp3')): _files.setdefault(os.path.splitext(f)[0], os.path.join(root, f))
 
 
 def real(name):
@@ -127,7 +139,7 @@ caps = json.load(open(os.path.join(work, 'caps.json')))
 total = caps.get('total') or json.load(open(os.path.join(work, 'cut.json')))['total']
 track = np.zeros(int((total + 1.5) * SR))
 bank, count = {}, 0
-PEAK_ON_MOTION = ('whoosh_up', 'whoosh_down')   # الذروة على لحظة الحركة
+PEAK_ON_MOTION = ('whoosh_up', 'whoosh_down', 'riser')   # الذروة على لحظة الحركة
 BELLS = ('shimmer', 'ding')
 
 
@@ -199,6 +211,7 @@ if bells > 1:
 if ENV is not None:                                                  # أي ذيل يوصل للكلام ينخفض
     e = np.concatenate([ENV, np.zeros(max(0, len(track) - len(ENV)))])[:len(track)]
     track *= 10 ** (-sfx_gaps.DUCK * e / 20)
+    track = sfx_gaps.protect(track)                                  # وضمان أخير: الصوت أعلى من أي مؤثر وقت الكلام
     if moved: print('[sfx] انزاح لأقرب فراغ: ' + ' · '.join(moved))
     if dropped: print('[sfx] ما فيش فراغ قريب، انشالت: ' + ' · '.join(dropped))
 peak = np.abs(track).max()

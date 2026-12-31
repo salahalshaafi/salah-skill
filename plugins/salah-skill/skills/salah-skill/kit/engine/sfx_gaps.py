@@ -7,6 +7,7 @@ SR = 48000
 # ── قاعدة صلاح (22 ديسمبر 2026): المؤثر عمره ما يجي مع كلمة ──
 # كل مؤثر يتقدّم أو يتأخر لأقرب فراغ بين الكلمات. ما فيش فراغ قريب = المؤثر ينشال.
 # وأي جزء منه يوصل للكلام ينخفض DUCK dB تلقائيًا. (تعطيل: "_over_voice": true)
+LEVEL = None      # مستوى صوت المتكلم كل 10 ملي ثانية
 VOICE_DB = None   # مستوى صوت المتكلم (90% من أجزاء الكلام)
 GAP_MIN, REACH, DUCK = 0.08, 0.40, 30.0
 
@@ -36,8 +37,9 @@ def voice_gaps(work, total):
     h = SR // 100
     n = len(x) // h
     db = 10 * np.log10((x[:n * h].reshape(n, h) ** 2).mean(1) + 1e-10)
-    global VOICE_DB
+    global VOICE_DB, LEVEL
     VOICE_DB = float(np.percentile(db, 90))
+    LEVEL = db
     act = db > VOICE_DB - 22
     N = int((total + 1.5) * 100)
     act = np.concatenate([act, np.zeros(max(0, N - n), bool)])[:N]
@@ -64,3 +66,23 @@ def fit_gap(t, gaps):
         if abs(at - t) <= REACH and (best is None or cost < best[0]):
             best = (cost, at)
     return None if best is None else best[1]
+
+
+def protect(track, margin=19.0):
+    """الضمان الأخير (3.0): نقيس المؤثر النهائي ضد الصوت كل 10 ملي ثانية،
+    وأي مكان يقرّب فيه من الكلام أكثر من margin ينخفض بالقدر الناقص بالضبط."""
+    if LEVEL is None:
+        return track
+    h = SR // 100
+    n = min(len(track) // h, len(LEVEL))
+    if n < 3:
+        return track
+    fx = 10 * np.log10((track[:n * h].reshape(n, h) ** 2).mean(1) + 1e-12)
+    v = LEVEL[:n]
+    talk = v > VOICE_DB - 24
+    spread = lambda a, f: f(np.stack([np.roll(a, k) for k in (-2, -1, 0, 1, 2)]), axis=0)   # ±20 ملي ثانية
+    floor = spread(np.where(talk, v, 99.0), np.min)              # أهدى كلام قريب
+    cut = np.where(floor < 90, np.maximum(0, fx - (floor - margin)), 0)
+    cut = spread(cut, np.max)
+    at = (np.arange(n) + .5) * h
+    return track * 10 ** (-np.interp(np.arange(len(track)), at, cut) / 20)
